@@ -286,6 +286,9 @@ fun BigInteger.write(dos: DataOutputStream) {
 
 fun readBigInteger(dis: DataInputStream): BigInteger {
    val len = dis.readUnsignedShort()
+   if (len > 1024) {
+      throw IOException("BigInteger length too large: $len")
+   }
    val ba = ByteArray(len)
    dis.readFully(ba)
    return BigInteger(1, ba)

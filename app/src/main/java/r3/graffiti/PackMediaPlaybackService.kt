@@ -12,9 +12,11 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import r3.content.BinaryContent
 import r3.content.Content
+import r3.http.AuthorizationHandler
 import r3.http.ContentHandler
 import r3.http.HandlerFactory
 import r3.http.WebServer
+import r3.key.Key128
 import r3.org.json.JSONObject
 import r3.pack.Pack
 import org.nanohttpd.protocols.http.response.Response
@@ -44,6 +46,17 @@ class PackMediaPlaybackService : Service() {
 		const val PACK_VIEWER_INFO_PATH = "/__pack_viewer_info__"
 		private const val PACK_VIEWER_CSP =
 			"default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self';"
+
+		@Volatile
+		var startupKey: Key128? = null
+			private set
+
+		@Volatile
+		private var authHandler: AuthorizationHandler? = null
+
+		fun getOrRotateStartupKey(): Key128? {
+			return authHandler?.rotateStartupKey()?.also { startupKey = it } ?: startupKey
+		}
 	}
 
 	override fun onBind(intent: Intent?): IBinder? = null
@@ -112,6 +125,16 @@ class PackMediaPlaybackService : Service() {
 			tmpDir.mkdirs()
 		}
 		val ws = WebServer("localhost", 0, tmpDir)
+		val key = Key128.randomKey()
+		val auth = AuthorizationHandler(
+			initialStartupKey = key,
+			cookieName = "graffiti_pack_token",
+			redirectTo = PACK_VIEWER_PATH
+		)
+		authHandler = auth
+		startupKey = key
+		ws.handlers.add(HandlerFactory.createHostOriginHandler())
+		ws.handlers.add(auth)
 		ws.handlers.add(HandlerFactory.createLogRouter(errorsOnly = true))
 		ws.handlers.add(object : ContentHandler {
 			override fun handle(header: JSONObject, content: Content?): Content? {
@@ -127,7 +150,14 @@ class PackMediaPlaybackService : Service() {
 			}
 
 			override fun onResponse(header: JSONObject, response: Response) {
-				if (header.optString("path", "") == PACK_VIEWER_PATH) {
+				val path = header.optString("path", "")
+				val mime = response.mimeType ?: ""
+				if (path == PACK_VIEWER_PATH ||
+					path == "/" ||
+					path.endsWith(".html", ignoreCase = true) ||
+					path.endsWith(".htm", ignoreCase = true) ||
+					mime.contains("text/html", ignoreCase = true)
+				) {
 					response.addHeader("Content-Security-Policy", PACK_VIEWER_CSP)
 				}
 			}
@@ -205,6 +235,8 @@ class PackMediaPlaybackService : Service() {
 		}
 		PackHolder.currentPack = null
 		PackHolder.listeningPort = 0
+		authHandler = null
+		startupKey = null
 		PackHolder.onServiceStopped?.invoke()
 	}
 }

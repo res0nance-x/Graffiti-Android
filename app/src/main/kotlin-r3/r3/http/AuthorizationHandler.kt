@@ -3,6 +3,7 @@ package r3.http
 import org.nanohttpd.protocols.http.response.Response
 import r3.content.BinaryContent
 import r3.content.Content
+import r3.encryption.constantTimeEquals
 import r3.key.Key128
 import r3.org.json.JSONObject
 
@@ -64,7 +65,7 @@ class AuthorizationHandler(
 
 		val secretHex = authSecret.arr.toHexString()
 		val secretBase64 = authSecret.toString()
-		if (candidateToken == secretHex || candidateToken == secretBase64) {
+		if (constantTimeEquals(candidateToken, secretHex) || constantTimeEquals(candidateToken, secretBase64)) {
 			return null // Authorized: pass through to next handler in pipeline
 		}
 

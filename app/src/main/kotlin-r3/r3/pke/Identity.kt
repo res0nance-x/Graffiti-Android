@@ -1,185 +1,383 @@
 package r3.pke
 
-import r3.encryption.CipherKey
-import r3.hash.hash
+import r3.encryption.hkdfSha256
+import r3.encryption.pbkdf2Sha256
 import r3.hash.hash256
-import r3.hash.hash512
 import r3.io.Writable
-import r3.io.readBigInteger
-import r3.io.write
-import r3.util.LGMRandomSequence
 import r3.util.srnd
-import java.io.*
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.InputStream
 import java.math.BigInteger
-import java.security.MessageDigest
+import java.security.AlgorithmParameters
+import java.security.KeyFactory
+import java.security.spec.ECFieldFp
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.ECParameterSpec
+import java.security.spec.ECPoint
+import java.security.spec.ECPrivateKeySpec
+import java.security.spec.ECPublicKeySpec
+import java.security.interfaces.ECPrivateKey
+import java.security.interfaces.ECPublicKey
+import javax.crypto.KeyAgreement
 
-val prime = BigInteger(
-	"""FFFFFFFF FFFFFFFF C90FDAA2 2168C234 C4C6628B 80DC1CD1
-29024E08 8A67CC74 020BBEA6 3B139B22 514A0879 8E3404DD
-EF9519B3 CD3A431B 302B0A6D F25F1437 4FE1356D 6D51C245
-E485B576 625E7EC6 F44C42E9 A637ED6B 0BFF5CB6 F406B7ED
-EE386BFB 5A899FA5 AE9F2411 7C4B1FE6 49286651 ECE45B3D
-C2007CB8 A163BF05 98DA4836 1C55D39A 69163FA8 FD24CF5F
-83655D23 DCA3AD96 1C62F356 208552BB 9ED52907 7096966D
-670C354E 4ABC9804 F1746C08 CA18217C 32905E46 2E36CE3B
-E39E772C 180E8603 9B2783A2 EC07A28F B5C55DF0 6F4C52C9
-DE2BCBF6 95581718 3995497C EA956AE5 15D22618 98FA0510
-15728E5A 8AAAC42D AD33170D 04507A33 A85521AB DF1CBA64
-ECFB8504 58DBEF0A 8AEA7157 5D060C7D B3970F85 A6E1E4C7
-ABF5AE8C DB0933D7 1E8C94E0 4A25619D CEE3D226 1AD2EE6B
-F12FFA06 D98A0864 D8760273 3EC86A64 521F2B18 177B200C
-BBE11757 7A615D6C 770988C0 BAD946E2 08E24FA0 74E5AB31
-43DB5BFC E0FD108E 4B82D120 A9210801 1A723C12 A787E6D7
-88719A10 BDBA5B26 99C32718 6AF4E23C 1A946834 B6150BDA
-2583E9CA 2AD44CE8 DBBBC2DB 04DE8EF9 2E8EFC14 1FBECAA6
-287C5947 4E6BC05D 99B2964F A090C3A2 233BA186 515BE7ED
-1F612970 CEE2D7AF B81BDD76 2170481C D0069127 D5B05AA9
-93B4EA98 8D8FDDC1 86FFB7DC 90A6C08F 4DF435C9 34063199
-FFFFFFFF FFFFFFFF""".replace(Regex("\\s+"), ""), 16
-)
+const val P521_ALGO_ID: Byte = 0x02
+const val P521_COORDINATE_BYTES = 66
+const val P521_COMPRESSED_POINT_BYTES = 1 + P521_COORDINATE_BYTES // 67 bytes
+const val P521_SIGNATURE_BYTES = P521_COORDINATE_BYTES * 2 // 132 bytes
+const val IDENTITY_PBKDF2_ITERATIONS = 210_000
 
-/*
-val prime = BigInteger(
-	"""FFFFFFFF FFFFFFFF C90FDAA2 2168C234 C4C6628B 80DC1CD1
-29024E08 8A67CC74 020BBEA6 3B139B22 514A0879 8E3404DD
-EF9519B3 CD3A431B 302B0A6D F25F1437 4FE1356D 6D51C245
-E485B576 625E7EC6 F44C42E9 A637ED6B 0BFF5CB6 F406B7ED
-EE386BFB 5A899FA5 AE9F2411 7C4B1FE6 49286651 ECE45B3D
-C2007CB8 A163BF05 98DA4836 1C55D39A 69163FA8 FD24CF5F
-83655D23 DCA3AD96 1C62F356 208552BB 9ED52907 7096966D
-670C354E 4ABC9804 F1746C08 CA18217C 32905E46 2E36CE3B
-E39E772C 180E8603 9B2783A2 EC07A28F B5C55DF0 6F4C52C9
-DE2BCBF6 95581718 3995497C EA956AE5 15D22618 98FA0510
-15728E5A 8AAAC42D AD33170D 04507A33 A85521AB DF1CBA64
-ECFB8504 58DBEF0A 8AEA7157 5D060C7D B3970F85 A6E1E4C7
-ABF5AE8C DB0933D7 1E8C94E0 4A25619D CEE3D226 1AD2EE6B
-F12FFA06 D98A0864 D8760273 3EC86A64 521F2B18 177B200C
-BBE11757 7A615D6C 770988C0 BAD946E2 08E24FA0 74E5AB31
-43DB5BFC E0FD108E 4B82D120 A9210801 1A723C12 A787E6D7
-88719A10 BDBA5B26 99C32718 6AF4E23C 1A946834 B6150BDA
-2583E9CA 2AD44CE8 DBBBC2DB 04DE8EF9 2E8EFC14 1FBECAA6
-287C5947 4E6BC05D 99B2964F A090C3A2 233BA186 515BE7ED
-1F612970 CEE2D7AF B81BDD76 2170481C D0069127 D5B05AA9
-93B4EA98 8D8FDDC1 86FFB7DC 90A6C08F 4DF435C9 34028492
-36C3FAB4 D27C7026 C1D4DCB2 602646DE C9751E76 3DBA37BD
-F8FF9406 AD9E530E E5DB382F 413001AE B06A53ED 9027D831
-179727B0 865A8918 DA3EDBEB CF9B14ED 44CE6CBA CED4BB1B
-DB7F1447 E6CC254B 33205151 2BD7AF42 6FB8F401 378CD2BF
-5983CA01 C64B92EC F032EA15 D1721D03 F482D7CE 6E74FEF6
-D55E702F 46980C82 B5A84031 900B1C9E 59E7C97F BEC7E8F3
-23A97A7E 36CC88BE 0F1D45B7 FF585AC5 4BD407B2 2B4154AA
-CC8F6D7E BF48E1D8 14CC5ED2 0F8037E0 A79715EE F29BE328
-06A1D58B B7C5DA76 F550AA3D 8A1FBFF0 EB19CCB1 A313D55C
-DA56C9EC 2EF29632 387FE8D7 6E3C0468 043E8F66 3F4860EE
-12BF2D5B 0B7474D6 E694F91E 6DBE1159 74A3926F 12FEE5E4
-38777CB6 A932DF8C D8BEC4D0 73B931BA 3BC832B6 8D9DD300
-741FA7BF 8AFC47ED 2576F693 6BA42466 3AAB639C 5AE4F568
-3423B474 2BF1C978 238F16CB E39D652D E3FDB8BE FC848AD9
-22222E04 A4037C07 13EB57A8 1A23F0C7 3473FC64 6CEA306B
-4BCBC886 2F8385DD FA9D4B7F A2C087E8 79683303 ED5BDD3A
-062B3CF5 B3A278A6 6D2A13F8 3F44F82D DF310EE0 74AB6A36
-4597E899 A0255DC1 64F31CC5 0846851D F9AB4819 5DED7EA1
-B1D510BD 7EE74D73 FAF36BC3 1ECFA268 359046F4 EB879F92
-4009438B 481C6CD7 889A002E D5EE382B C9190DA6 FC026E47
-9558E447 5677E9AA 9E3050E2 765694DF C81F56E8 80B96E71
-60C980DD 98EDD3DF FFFFFFFF FFFFFFFF""".replace(Regex("\\s+"), ""), 16
-)
-*/
-val primeBits = prime.bitLength()
+val p521Spec: ECParameterSpec by lazy {
+	val params = AlgorithmParameters.getInstance("EC")
+	params.init(ECGenParameterSpec("secp521r1"))
+	params.getParameterSpec(ECParameterSpec::class.java)
+}
 
-class Identity : Writable {
-	val m: BigInteger
-	val x: BigInteger
-	val key: IdentityKey
-		get() = IdentityKey(m.modPow(x, prime).toByteArray().hash256())
+val p521Prime: BigInteger by lazy { (p521Spec.curve.field as ECFieldFp).p }
+val p521A: BigInteger by lazy { p521Spec.curve.a }
+val p521B: BigInteger by lazy { p521Spec.curve.b }
+val p521Order: BigInteger by lazy { p521Spec.order }
+val p521Generator: ECPoint by lazy { p521Spec.generator }
+private val p521SqrtExp: BigInteger by lazy { p521Prime.add(BigInteger.ONE).shiftRight(2) }
 
-	constructor() {
-		m = BigInteger(1, srnd.getByteArray(primeBits))
-		x = BigInteger(1, srnd.getByteArray(primeBits)).mod(prime)
+fun BigInteger.toFixedUnsignedBytes(size: Int = P521_COORDINATE_BYTES): ByteArray {
+	require(signum() >= 0) { "BigInteger must be non-negative" }
+	val raw = toByteArray()
+	val bytes = if (raw.size > 1 && raw[0] == 0.toByte()) {
+		raw.copyOfRange(1, raw.size)
+	} else {
+		raw
+	}
+	require(bytes.size <= size) { "BigInteger exceeds $size bytes: ${bytes.size}" }
+	val out = ByteArray(size)
+	System.arraycopy(bytes, 0, out, size - bytes.size, bytes.size)
+	return out
+}
+
+fun isValidCurvePoint(point: ECPoint): Boolean {
+	if (point == ECPoint.POINT_INFINITY) return false
+	val x = point.affineX
+	val y = point.affineY
+	val p = p521Prime
+	if (x < BigInteger.ZERO || x >= p || y < BigInteger.ZERO || y >= p) return false
+	val lhs = y.multiply(y).mod(p)
+	val rhs = x.multiply(x).mod(p).add(p521A).multiply(x).add(p521B).mod(p)
+	return lhs == rhs
+}
+
+fun validateCurvePoint(point: ECPoint) {
+	require(isValidCurvePoint(point)) { "Point is not a valid point on secp521r1" }
+}
+
+fun encodeCompressedPoint(point: ECPoint): ByteArray {
+	validateCurvePoint(point)
+	val out = ByteArray(P521_COMPRESSED_POINT_BYTES)
+	out[0] = if (point.affineY.testBit(0)) 0x03.toByte() else 0x02.toByte()
+	val xBytes = point.affineX.toFixedUnsignedBytes(P521_COORDINATE_BYTES)
+	System.arraycopy(xBytes, 0, out, 1, P521_COORDINATE_BYTES)
+	return out
+}
+
+fun decodeCompressedPoint(bytes: ByteArray): ECPoint {
+	require(bytes.size == P521_COMPRESSED_POINT_BYTES) {
+		"Compressed P-521 point must be $P521_COMPRESSED_POINT_BYTES bytes, got ${bytes.size}"
+	}
+	val prefix = bytes[0].toInt() and 0xFF
+	require(prefix == 0x02 || prefix == 0x03) {
+		"Invalid compressed point prefix: 0x${prefix.toString(16)}"
+	}
+	val p = p521Prime
+	val x = BigInteger(1, bytes, 1, P521_COORDINATE_BYTES)
+	require(x < p) { "Point X coordinate out of field range" }
+
+	val rhs = x.multiply(x).mod(p).add(p521A).multiply(x).add(p521B).mod(p)
+	var y = rhs.modPow(p521SqrtExp, p)
+	require(y.multiply(y).mod(p) == rhs) { "Point is not on secp521r1 curve" }
+
+	val wantOdd = (prefix == 0x03)
+	if (y.testBit(0) != wantOdd) {
+		y = p.subtract(y)
+	}
+	return ECPoint(x, y)
+}
+
+fun randomCurveScalar(): BigInteger {
+	val range = p521Order.subtract(BigInteger.ONE)
+	return BigInteger(1, srnd.getByteArray(80)).mod(range).add(BigInteger.ONE)
+}
+
+private data class JacobianPoint(val x: BigInteger, val y: BigInteger, val z: BigInteger) {
+	val isInfinity: Boolean get() = z.signum() == 0
+}
+
+private val JACOBIAN_INFINITY = JacobianPoint(BigInteger.ONE, BigInteger.ONE, BigInteger.ZERO)
+
+private fun jacobianDouble(pt: JacobianPoint): JacobianPoint {
+	if (pt.isInfinity || pt.y.signum() == 0) return JACOBIAN_INFINITY
+	val p = p521Prime
+	val y2 = pt.y.multiply(pt.y).mod(p)
+	val s = pt.x.multiply(y2).shiftLeft(2).mod(p)
+	val z2 = pt.z.multiply(pt.z).mod(p)
+	val z4 = z2.multiply(z2).mod(p)
+	val m = pt.x.multiply(pt.x).multiply(BigInteger.valueOf(3))
+		.add(p521A.multiply(z4))
+		.mod(p)
+	val x3 = m.multiply(m).subtract(s.shiftLeft(1)).mod(p)
+	val y4 = y2.multiply(y2).mod(p)
+	val y3 = m.multiply(s.subtract(x3)).subtract(y4.shiftLeft(3)).mod(p)
+	val z3 = pt.y.multiply(pt.z).shiftLeft(1).mod(p)
+	return JacobianPoint(x3, y3, z3)
+}
+
+private fun jacobianAdd(p1: JacobianPoint, p2: JacobianPoint): JacobianPoint {
+	if (p1.isInfinity) return p2
+	if (p2.isInfinity) return p1
+	val p = p521Prime
+	val z1z1 = p1.z.multiply(p1.z).mod(p)
+	val z2z2 = p2.z.multiply(p2.z).mod(p)
+	val u1 = p1.x.multiply(z2z2).mod(p)
+	val u2 = p2.x.multiply(z1z1).mod(p)
+	val s1 = p1.y.multiply(p2.z).mod(p).multiply(z2z2).mod(p)
+	val s2 = p2.y.multiply(p1.z).mod(p).multiply(z1z1).mod(p)
+	if (u1 == u2) {
+		return if (s1 == s2) jacobianDouble(p1) else JACOBIAN_INFINITY
+	}
+	val h = u2.subtract(u1).mod(p)
+	val r = s2.subtract(s1).mod(p)
+	val h2 = h.multiply(h).mod(p)
+	val h3 = h.multiply(h2).mod(p)
+	val u1h2 = u1.multiply(h2).mod(p)
+	val x3 = r.multiply(r).subtract(h3).subtract(u1h2.shiftLeft(1)).mod(p)
+	val y3 = r.multiply(u1h2.subtract(x3)).subtract(s1.multiply(h3)).mod(p)
+	val z3 = h.multiply(p1.z).mod(p).multiply(p2.z).mod(p)
+	return JacobianPoint(x3, y3, z3)
+}
+
+fun scalarMultiplyG(scalar: BigInteger): ECPoint {
+	require(scalar >= BigInteger.ONE && scalar < p521Order) { "Scalar out of range" }
+	val g = p521Generator
+	val base = JacobianPoint(g.affineX, g.affineY, BigInteger.ONE)
+	var acc = JACOBIAN_INFINITY
+	var cur = base
+	val bits = p521Order.bitLength()
+	for (i in 0 until bits) {
+		if (scalar.testBit(i)) {
+			acc = jacobianAdd(acc, cur)
+		}
+		cur = jacobianDouble(cur)
+	}
+	require(!acc.isInfinity) { "Scalar multiplication resulted in point at infinity" }
+	val p = p521Prime
+	val zInv = acc.z.modInverse(p)
+	val zInv2 = zInv.multiply(zInv).mod(p)
+	val zInv3 = zInv2.multiply(zInv).mod(p)
+	val x = acc.x.multiply(zInv2).mod(p)
+	val y = acc.y.multiply(zInv3).mod(p)
+	return ECPoint(x, y).also { validateCurvePoint(it) }
+}
+
+fun toEcPrivateKey(scalar: BigInteger): ECPrivateKey {
+	val kf = KeyFactory.getInstance("EC")
+	return kf.generatePrivate(ECPrivateKeySpec(scalar, p521Spec)) as ECPrivateKey
+}
+
+fun toEcPublicKey(point: ECPoint): ECPublicKey {
+	validateCurvePoint(point)
+	val kf = KeyFactory.getInstance("EC")
+	return kf.generatePublic(ECPublicKeySpec(point, p521Spec)) as ECPublicKey
+}
+
+fun ecdhSharedSecret(privateScalar: BigInteger, peerPoint: ECPoint): ByteArray {
+	validateCurvePoint(peerPoint)
+	val ka = KeyAgreement.getInstance("ECDH")
+	ka.init(toEcPrivateKey(privateScalar))
+	ka.doPhase(toEcPublicKey(peerPoint), true)
+	val raw = ka.generateSecret()
+	val normalized = BigInteger(1, raw).toFixedUnsignedBytes(P521_COORDINATE_BYTES)
+	require(normalized.any { it != 0.toByte() }) { "ECDH produced all-zero shared secret" }
+	return normalized
+}
+
+fun compareUnsignedBytes(a: ByteArray, b: ByteArray): Int {
+	val len = minOf(a.size, b.size)
+	for (i in 0 until len) {
+		val ai = a[i].toInt() and 0xFF
+		val bi = b[i].toInt() and 0xFF
+		if (ai != bi) return ai - bi
+	}
+	return a.size - b.size
+}
+
+fun computePeerKeyBytes(dhPublic: ECPoint, signPublic: ECPoint): ByteArray {
+	val baos = ByteArrayOutputStream(24 + P521_COMPRESSED_POINT_BYTES * 2)
+	baos.write("graffiti-p521-peer-key".toByteArray(Charsets.UTF_8))
+	baos.write(encodeCompressedPoint(dhPublic))
+	baos.write(encodeCompressedPoint(signPublic))
+	return baos.toByteArray().hash256()
+}
+
+fun deriveDhSharedKey(
+	sharedSecretBytes: ByteArray,
+	ephemeralPublic: ECPoint,
+	staticPublic: ECPoint,
+	info: String = "graffiti-p521-dh-kek"
+): ByteArray {
+	require(sharedSecretBytes.size == P521_COORDINATE_BYTES) {
+		"Invalid ECDH shared secret size: ${sharedSecretBytes.size}"
+	}
+	val salt = encodeCompressedPoint(ephemeralPublic) + encodeCompressedPoint(staticPublic)
+	return hkdfSha256(
+		ikm = sharedSecretBytes,
+		salt = salt,
+		info = info.toByteArray(Charsets.UTF_8),
+		length = 32
+	)
+}
+
+fun buildMetaSignTranscript(
+	author: PeerKey,
+	recipient: IdentityKey,
+	my: ECPoint,
+	ePass: ByteArray,
+	contentKey: ContentKey,
+	eMeta: ByteArray
+): ByteArray {
+	val baos = ByteArrayOutputStream()
+	DataOutputStream(baos).use { dos ->
+		dos.write("graffiti-p521-emeta".toByteArray(Charsets.UTF_8))
+		dos.write(author.arr)
+		dos.write(recipient.arr)
+		dos.write(encodeCompressedPoint(my))
+		dos.writeInt(ePass.size)
+		dos.write(ePass)
+		dos.write(contentKey.arr)
+		dos.writeInt(eMeta.size)
+		dos.write(eMeta)
+	}
+	return baos.toByteArray()
+}
+
+class Identity(
+	val dhSecret: BigInteger,
+	val signSecret: BigInteger
+) : Writable {
+	init {
+		require(dhSecret >= BigInteger.ONE && dhSecret < p521Order) {
+			"dhSecret out of P-521 scalar range"
+		}
+		require(signSecret >= BigInteger.ONE && signSecret < p521Order) {
+			"signSecret out of P-521 scalar range"
+		}
 	}
 
-	constructor(str: String) {
-		val rnd = LGMRandomSequence(str.toByteArray().hash256())
-		m = BigInteger(1, rnd.getByteArray(primeBits))
-		x = BigInteger(1, rnd.getByteArray(primeBits)).mod(prime)
-	}
+	val dhPublic: ECPoint = scalarMultiplyG(dhSecret)
+	val signPublic: ECPoint = scalarMultiplyG(signSecret)
+	val key: IdentityKey = IdentityKey(computePeerKeyBytes(dhPublic, signPublic))
 
-	constructor(seed: ByteArray) {
-		val rnd = LGMRandomSequence(seed.hash512())
-		m = BigInteger(1, rnd.getByteArray(primeBits))
-		x = BigInteger(1, rnd.getByteArray(primeBits)).mod(prime)
-	}
+	private val signPrivateKey: ECPrivateKey by lazy { toEcPrivateKey(signSecret) }
 
-	constructor(m: BigInteger, x: BigInteger) {
-		this.m = m
-		this.x = x
-	}
+	constructor() : this(randomCurveScalar(), randomCurveScalar())
+
+	constructor(str: String) : this(
+		pbkdf2Sha256(
+			password = str.toCharArray(),
+			salt = "graffiti-p521-identity-seed".toByteArray(Charsets.UTF_8),
+			iterations = IDENTITY_PBKDF2_ITERATIONS,
+			keyLengthBytes = 32
+		)
+	)
+
+	constructor(seed: ByteArray) : this(
+		deriveSecretFromSeed(seed, "dh-secret"),
+		deriveSecretFromSeed(seed, "sign-secret")
+	)
 
 	fun sign(istream: InputStream): Signature {
-		val md = MessageDigest.getInstance("SHA-256")
-		val ip = prime - BigInteger.ONE
-		val k = BigInteger(1, srnd.getByteArray(primeBits))
-		val r = m.modPow(k, prime)
-		md.update(r.toByteArray())
-		val h = BigInteger(1, hash(md, istream))
-		val mxh = ip - (x * h).mod(ip)
-		val s = (k + mxh).mod(ip)
-		return Signature(h, s)
+		val signer = java.security.Signature.getInstance("SHA512withECDSA")
+		signer.initSign(signPrivateKey)
+		val buf = ByteArray(8192)
+		var read = istream.read(buf)
+		while (read >= 0) {
+			if (read > 0) signer.update(buf, 0, read)
+			read = istream.read(buf)
+		}
+		val der = signer.sign()
+		return Signature.fromDer(der)
 	}
 
 	fun sign(arr: ByteArray): Signature {
 		return sign(ByteArrayInputStream(arr))
 	}
 
-	fun sign(to: Peer, contentKey: ContentKey, eMeta: ByteArray): Signature {
-		val baos = ByteArrayOutputStream()
-		baos.write(this.key.arr)
-		baos.write(to.key.arr)
-		baos.write(contentKey.arr)
-		baos.write(eMeta)
-		return sign(baos.toByteArray())
+	fun signMeta(
+		to: Peer,
+		my: ECPoint,
+		ePass: ByteArray,
+		contentKey: ContentKey,
+		eMeta: ByteArray
+	): Signature {
+		return sign(
+			buildMetaSignTranscript(
+				author = PeerKey(this.key.arr),
+				recipient = IdentityKey(to.key.arr),
+				my = my,
+				ePass = ePass,
+				contentKey = contentKey,
+				eMeta = eMeta
+			)
+		)
 	}
 
 	fun asPeer(): Peer {
-		return Peer(m, m.modPow(x, prime))
+		return Peer(dhPublic, signPublic)
 	}
 
-	fun createCipherKey(my: BigInteger): CipherKey {
-		val mxy = my.modPow(x, prime)
-		return r3.encryption.createCipherKey(mxy)
+	fun deriveSharedSecretKey(my: ECPoint): ByteArray {
+		val sharedBytes = ecdhSharedSecret(dhSecret, my)
+		return deriveDhSharedKey(sharedBytes, my, dhPublic)
 	}
 
 	override fun write(dos: DataOutputStream) {
-		m.write(dos)
-		x.write(dos)
+		dos.writeByte(P521_ALGO_ID.toInt())
+		dos.write(dhSecret.toFixedUnsignedBytes(P521_COORDINATE_BYTES))
+		dos.write(signSecret.toFixedUnsignedBytes(P521_COORDINATE_BYTES))
 	}
 
 	companion object {
+		private fun deriveSecretFromSeed(seed: ByteArray, domain: String): BigInteger {
+			val raw = hkdfSha256(
+				ikm = seed,
+				salt = "graffiti-p521-id".toByteArray(Charsets.UTF_8),
+				info = domain.toByteArray(Charsets.UTF_8),
+				length = 80
+			)
+			val range = p521Order.subtract(BigInteger.ONE)
+			return BigInteger(1, raw).mod(range).add(BigInteger.ONE)
+		}
+
 		fun read(dis: DataInputStream): Identity {
-			val m = readBigInteger(dis)
-			val x = readBigInteger(dis)
-			return Identity(m, x)
+			val algo = dis.readByte()
+			if (algo != P521_ALGO_ID) {
+				throw java.io.IOException("Unsupported Identity algorithm version: $algo")
+			}
+			val dhBytes = ByteArray(P521_COORDINATE_BYTES)
+			val signBytes = ByteArray(P521_COORDINATE_BYTES)
+			dis.readFully(dhBytes)
+			dis.readFully(signBytes)
+			return Identity(BigInteger(1, dhBytes), BigInteger(1, signBytes))
 		}
 	}
 
 	override fun equals(other: Any?): Boolean {
-		if (this === other) {
-			return true
-		}
-		if (javaClass != other?.javaClass) {
-			return false
-		}
-
+		if (this === other) return true
+		if (javaClass != other?.javaClass) return false
 		other as Identity
-
 		return key == other.key
 	}
 
-	override fun hashCode(): Int {
-		return key.hashCode()
-	}
+	override fun hashCode(): Int = key.hashCode()
 
-	override fun toString(): String {
-		return "Identity: $key"
-	}
+	override fun toString(): String = "Identity: $key"
 }

@@ -37,9 +37,20 @@ open class TCPNode protected constructor(
 		contentHandler: (TCPNode, ByteArray, File?) -> Unit
 	) : this(socket, TCPBlockHandler(tempDir, contentHandler = contentHandler))
 
-	private val outDeque = LinkedBlockingDeque<TCPBlock>(100)
+	private class OutboundEntry(val block: TCPBlock, val isHandshake: Boolean = false)
+
+	private val outDeque = LinkedBlockingDeque<OutboundEntry>(100)
 	private val dis = socket?.let { DataInputStream(BufferedInputStream(it.getInputStream(), DEFAULT_COPY_BUFFER_SIZE)) }
 	private val dos = socket?.let { DataOutputStream(BufferedOutputStream(it.getOutputStream(), DEFAULT_COPY_BUFFER_SIZE)) }
+
+	protected val txLock = Any()
+	private val pendingHandshakeBlocks = AtomicInteger(0)
+
+	@Volatile
+	var txCipher: TransportCipher? = null
+
+	@Volatile
+	var rxCipher: TransportCipher? = null
 
 	@Volatile
 	protected var closeRequested = false
@@ -106,7 +117,17 @@ open class TCPNode protected constructor(
 			pthread {
 				try {
 					while (!Thread.currentThread().isInterrupted) {
-						val block = TCPBlock.read(dis)
+						val rawBlock = TCPBlock.read(dis)
+						val cipher = rxCipher
+						val block = if (cipher != null) {
+							TCPBlock(
+								rawBlock.id,
+								cipher.decrypt(rawBlock.id, rawBlock.last, rawBlock.data),
+								rawBlock.last
+							)
+						} else {
+							rawBlock
+						}
 						lastActivityMs = System.currentTimeMillis()
 						if (block.id <= -2L) {
 							bridgeBlockInterceptor?.invoke(this, block)
@@ -127,7 +148,8 @@ open class TCPNode protected constructor(
 					var batchStartTime = System.nanoTime()
 					var batchBytes = 0L
 					while (!Thread.currentThread().isInterrupted) {
-						val block = outDeque.take()
+						val entry = outDeque.take()
+						val block = entry.block
 						// ID can not be -1 normally, so use it as a signal to close
 						if (block.id == -1L) {
 							dos.flush()
@@ -135,6 +157,10 @@ open class TCPNode protected constructor(
 						}
 						block.write(dos)
 						lastWriteMs = System.currentTimeMillis()
+						if (entry.isHandshake) {
+							dos.flush()
+							pendingHandshakeBlocks.decrementAndGet()
+						}
 						batchBytes += block.data.size
 						if (outDeque.isEmpty() || block.last || batchBytes >= 4 * 1024 * 1024) {
 							dos.flush()
@@ -225,32 +251,84 @@ open class TCPNode protected constructor(
 		}
 	}
 
-	open fun send(block: TCPBlock) {
+	open fun sendPlaintext(header: ByteArray) {
 		if (isClosed()) return
-		while (!isClosed()) {
-			if (outDeque.offer(block, 200, java.util.concurrent.TimeUnit.MILLISECONDS)) {
-				return
-			}
-			if (System.currentTimeMillis() - lastWriteMs > 30_000L) {
-				log("TCPNode: Write queue stalled for >30s on $this, closing connection")
+		val id = srnd.nextLong() and 0x7fffffffffffffff
+		val entry = OutboundEntry(TCPBlock(id, header, true), isHandshake = true)
+		synchronized(txLock) {
+			if (isClosed()) return
+			pendingHandshakeBlocks.incrementAndGet()
+			if (!outDeque.offer(entry)) {
+				pendingHandshakeBlocks.decrementAndGet()
+				log("TCPNode: Failed to enqueue handshake block on $this")
 				close()
-				return
 			}
 		}
 	}
 
-	open fun sendPriority(block: TCPBlock) {
+	open fun sendHandshakeResponseAndEnableTx(header: ByteArray, sendCipher: TransportCipher) {
 		if (isClosed()) return
-		while (!isClosed()) {
-			if (outDeque.offerFirst(block, 200, java.util.concurrent.TimeUnit.MILLISECONDS)) {
-				return
-			}
-			if (System.currentTimeMillis() - lastWriteMs > 30_000L) {
-				log("TCPNode: Priority write queue stalled for >30s on $this, closing connection")
+		val id = srnd.nextLong() and 0x7fffffffffffffff
+		val entry = OutboundEntry(TCPBlock(id, header, true), isHandshake = true)
+		synchronized(txLock) {
+			if (isClosed()) return
+			pendingHandshakeBlocks.incrementAndGet()
+			if (!outDeque.offer(entry)) {
+				pendingHandshakeBlocks.decrementAndGet()
+				log("TCPNode: Failed to enqueue handshake response on $this")
 				close()
 				return
 			}
+			txCipher = sendCipher
 		}
+	}
+
+	private fun enqueueBlock(block: TCPBlock, priority: Boolean, timeoutMs: Long? = null): Boolean {
+		if (isClosed()) return false
+		var preparedEntry: OutboundEntry? = null
+		synchronized(txLock) {
+			if (isClosed()) return false
+			val cipher = txCipher
+			val wireBlock = if (cipher != null) {
+				TCPBlock(block.id, cipher.encrypt(block.id, block.last, block.data), block.last)
+			} else {
+				block
+			}
+			val entry = OutboundEntry(wireBlock, isHandshake = false)
+			val usePriority = priority && pendingHandshakeBlocks.get() == 0
+			val offered = if (usePriority) outDeque.offerFirst(entry) else outDeque.offer(entry)
+			if (offered) return true
+			preparedEntry = entry
+		}
+		val entry = preparedEntry!!
+		val deadline = timeoutMs?.let { System.currentTimeMillis() + it }
+		while (!isClosed()) {
+			val wait = if (deadline != null) {
+				(deadline - System.currentTimeMillis()).coerceIn(1L, 200L)
+			} else 200L
+			val usePriority = priority && pendingHandshakeBlocks.get() == 0
+			val offered = if (usePriority) {
+				outDeque.offerFirst(entry, wait, java.util.concurrent.TimeUnit.MILLISECONDS)
+			} else {
+				outDeque.offer(entry, wait, java.util.concurrent.TimeUnit.MILLISECONDS)
+			}
+			if (offered) return true
+			if (deadline != null && System.currentTimeMillis() >= deadline) return false
+			if (deadline == null && System.currentTimeMillis() - lastWriteMs > 30_000L) {
+				log("TCPNode: ${if (priority) "Priority write" else "Write"} queue stalled for >30s on $this, closing connection")
+				close()
+				return false
+			}
+		}
+		return false
+	}
+
+	open fun send(block: TCPBlock) {
+		enqueueBlock(block, priority = false)
+	}
+
+	open fun sendPriority(block: TCPBlock) {
+		enqueueBlock(block, priority = true)
 	}
 
 	/**
@@ -258,19 +336,7 @@ open class TCPNode protected constructor(
 	 * Prevents a slow/stalled recipient from blocking the sender's read thread indefinitely.
 	 */
 	fun offerBridgeBlock(block: TCPBlock, priority: Boolean, timeoutMs: Long = 5_000L): Boolean {
-		if (isClosed()) return false
-		val deadline = System.currentTimeMillis() + timeoutMs
-		while (!isClosed()) {
-			val wait = (deadline - System.currentTimeMillis()).coerceIn(1L, 200L)
-			val offered = if (priority) {
-				outDeque.offerFirst(block, wait, java.util.concurrent.TimeUnit.MILLISECONDS)
-			} else {
-				outDeque.offer(block, wait, java.util.concurrent.TimeUnit.MILLISECONDS)
-			}
-			if (offered) return true
-			if (System.currentTimeMillis() >= deadline) return false
-		}
-		return false
+		return enqueueBlock(block, priority = priority, timeoutMs = timeoutMs)
 	}
 
 	open fun forceClose() {
@@ -287,7 +353,7 @@ open class TCPNode protected constructor(
 		onClose = null
 		try { cb?.invoke() } catch (_: Exception) { }
 		outDeque.clear()
-		outDeque.offer(TCPBlock(-1, ByteArray(0), true))
+		outDeque.offer(OutboundEntry(TCPBlock(-1, ByteArray(0), true)))
 		forceClose()
 	}
 

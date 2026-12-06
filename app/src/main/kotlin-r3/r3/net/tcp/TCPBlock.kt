@@ -14,7 +14,7 @@ open class TCPBlock(val id: Long, val data: ByteArray, val last: Boolean) : Writ
 
 	companion object {
 		const val MAXBLOCKSIZE = 65536
-		const val MAX_WIRE_BLOCK_SIZE = MAXBLOCKSIZE + 256
+		const val MAX_WIRE_BLOCK_SIZE = MAXBLOCKSIZE + 512
 
 		/** Internal sentinel ID used in TCPNode.outDeque to signal write thread shutdown. */
 		const val CLOSE_SENTINEL_ID = -1L

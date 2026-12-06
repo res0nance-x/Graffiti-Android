@@ -2,59 +2,10 @@ package r3.math
 
 import r3.encryption.createCipherKey
 import r3.pke.Password256
-import r3.util.srnd
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
-
-class EncryptedSequenceHeader(private val hardPass: Password256, val m: LMatrix? = null) {
-	fun write(userPass: ByteArray, dos: DataOutputStream) {
-		val encrypt = createCipherKey(userPass).createEncrypt()
-		val baos = ByteArrayOutputStream(128)
-		val out = DataOutputStream(baos)
-		// padding with random bytes operates the same way as random iv in case of reused passwords
-		out.writeLong(srnd.nextLong())
-		out.writeLong(srnd.nextLong())
-		out.writeLong(0L)
-		hardPass.write(out)
-		while (baos.size() < 128) {
-			baos.write(0)
-		}
-		val eArr = encrypt.doFinal(baos.toByteArray())
-		dos.write(eArr)
-	}
-
-	fun toByteArray(userPass: ByteArray): ByteArray {
-		return ByteArrayOutputStream().use { baos ->
-			this.write(userPass, DataOutputStream(baos))
-			baos.toByteArray()
-		}
-	}
-
-	fun getEncryptedSequence(): EncryptedSequence {
-		return EncryptedSequence(this.hardPass)
-	}
-
-	companion object {
-		fun read(userPass: ByteArray, dis: DataInputStream): EncryptedSequenceHeader {
-			val decrypt = createCipherKey(userPass).createDecrypt()
-			val eArr = ByteArray(128)
-			dis.readFully(eArr)
-			val arr = decrypt.doFinal(eArr)
-			val inn = DataInputStream(ByteArrayInputStream(arr))
-			inn.readLong()
-			inn.readLong()
-			inn.readLong()
-			val hardPass = Password256.read(inn)
-			return EncryptedSequenceHeader(hardPass)
-		}
-	}
-}
 
 open class EncryptedSequence(val pass: Password256, val m: LMatrix? = null) : AutoCloseable {
 	private val cipherKey = createCipherKey(pass)

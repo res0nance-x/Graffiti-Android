@@ -39,15 +39,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import r3.encryption.EncryptedSource
-import r3.hash.hash256
-import r3.math.EncryptedSequence
 import r3.org.json.JSONObject
 import r3.pack.BinaryPack
+import r3.pack.EncryptedPack
 import r3.pack.MhtmlPack
 import r3.pack.Pack
 import r3.pack.ZipPack
-import r3.pke.Password256
 import r3.source.FileSource
 import r3.source.Source
 import java.io.ByteArrayInputStream
@@ -228,7 +225,7 @@ class PackViewActivity : ComponentActivity() {
 			settings.apply {
 				javaScriptEnabled = true
 				javaScriptCanOpenWindowsAutomatically = false
-				allowFileAccess = true
+				allowFileAccess = false
 				domStorageEnabled = true
 				mediaPlaybackRequiresUserGesture = false
 				// Zooming support
@@ -438,7 +435,12 @@ class PackViewActivity : ComponentActivity() {
 			if (port != 0) {
 				loadingLayout.visibility = View.GONE
 				webView.visibility = View.VISIBLE
-				val viewerUrl = "http://localhost:$port${PackMediaPlaybackService.PACK_VIEWER_PATH}"
+				val key = PackMediaPlaybackService.getOrRotateStartupKey()
+				val viewerUrl = if (key != null) {
+					"http://localhost:$port/$key"
+				} else {
+					"http://localhost:$port${PackMediaPlaybackService.PACK_VIEWER_PATH}"
+				}
 				val currentUrl = webView.url
 				if (currentUrl.isNullOrEmpty() || currentUrl == "about:blank" || !PackUrlPolicy.isInternalPackUrl(currentUrl, port)) {
 					webView.loadUrl(viewerUrl)
@@ -508,9 +510,15 @@ class PackViewActivity : ComponentActivity() {
 				if (listeningPort != 0) {
 					loadingLayout.visibility = View.GONE
 					errorLayout.visibility = View.GONE
+					val key = PackMediaPlaybackService.getOrRotateStartupKey()
+					val viewerUrl = if (key != null) {
+						"http://localhost:$listeningPort/$key"
+					} else {
+						"http://localhost:$listeningPort${PackMediaPlaybackService.PACK_VIEWER_PATH}"
+					}
 					webView.apply {
 						visibility = View.VISIBLE
-						loadUrl("http://localhost:$listeningPort${PackMediaPlaybackService.PACK_VIEWER_PATH}")
+						loadUrl(viewerUrl)
 					}
 				} else {
 					loadingLayout.visibility = View.GONE
@@ -545,24 +553,13 @@ class PackViewActivity : ComponentActivity() {
 				throw IllegalArgumentException("PASSWORD_REQUIRED")
 			}
 			val loadedPack: Pack = if (isEncrypted) {
-				val pass = Password256(passwordStr!!.toByteArray().hash256())
-				val sequence = EncryptedSequence.createSequence(pass)
-				val encryptedSrc = EncryptedSource(sequence, source)
-				BinaryPack(encryptedSrc)
+				EncryptedPack.open(source, passwordStr!!)
 			} else if (fileName.endsWith(".mhtml", ignoreCase = true) || fileName.endsWith(".mht", ignoreCase = true)) {
 				MhtmlPack(source)
 			} else if (fileName.endsWith(".zip", ignoreCase = true)) {
 				ZipPack(source)
 			} else {
 				BinaryPack(source)
-			}
-
-			if (isEncrypted) {
-				try {
-					loadedPack.count()
-				} catch (e: Exception) {
-					throw IllegalArgumentException("INVALID_PASSWORD")
-				}
 			}
 
 			loadedPack

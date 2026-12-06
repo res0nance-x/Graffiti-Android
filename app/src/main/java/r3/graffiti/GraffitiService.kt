@@ -32,6 +32,7 @@ import r3.io.log
 import r3.key.Key128
 import r3.org.json.JSONObject
 import r3.pke.EncryptedMetaKey
+import org.nanohttpd.protocols.http.response.Response
 import java.io.File
 
 class AssetRouter(private val context: Context) : ContentHandler {
@@ -50,6 +51,16 @@ class AssetRouter(private val context: Context) : ContentHandler {
 		} catch (e: Exception) {
 			log("There was an error in AssetRouter $e")
 			null
+		}
+	}
+
+	override fun onResponse(header: JSONObject, response: Response) {
+		val path = header.optString("path", "")
+		if (path.endsWith(".html", ignoreCase = true) || path.endsWith("/") || path.isEmpty()) {
+			response.addHeader(
+				"Content-Security-Policy",
+				"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' ws: http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'self';"
+			)
 		}
 	}
 }
@@ -319,7 +330,11 @@ class GraffitiService : Service() {
 				log("Failed to create data directory")
 				return false
 			}
-			val p2p = GraffitiP2P(dataDir, false)
+			val p2p = GraffitiP2P(
+				graffitiDir = dataDir,
+				relayEnabledAtStartup = false,
+				storageCrypto = AndroidIdentityStorageCrypto()
+			)
 			val extMediaDir = externalMediaDirs.firstOrNull { it != null } ?: filesDir
 			p2p.portalDir = File(extMediaDir, "portal").also { it.mkdirs() }
 			p2p.addOnMessageReceivedListener { key ->
@@ -361,10 +376,7 @@ class GraffitiService : Service() {
 							throw IllegalArgumentException("PASSWORD_REQUIRED")
 						}
 						val pack: r3.pack.Pack = if (isEncrypted) {
-							val pass = r3.pke.Password256(password!!.toByteArray().hash256())
-							val sequence = r3.math.EncryptedSequence.createSequence(pass)
-							val encryptedSrc = r3.encryption.EncryptedSource(sequence, source)
-							r3.pack.BinaryPack(encryptedSrc)
+							r3.pack.EncryptedPack.open(source, password!!)
 						} else if (fileName.endsWith(".mhtml", ignoreCase = true) || fileName.endsWith(
 								".mht",
 								ignoreCase = true
@@ -375,14 +387,6 @@ class GraffitiService : Service() {
 							r3.pack.ZipPack(source)
 						} else {
 							r3.pack.BinaryPack(source)
-						}
-
-						if (isEncrypted) {
-							try {
-								pack.count()
-							} catch (_: Exception) {
-								throw IllegalArgumentException("INVALID_PASSWORD")
-							}
 						}
 
 						PackHolder.currentPack = pack

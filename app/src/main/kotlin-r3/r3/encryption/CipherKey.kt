@@ -3,14 +3,10 @@ package r3.encryption
 import r3.hash.hash256
 import r3.hash.hash512
 import r3.io.Writable
-import r3.io.serialize
-import r3.math.BitMatrix
-import r3.math.Matrix
 import r3.pke.Password256
 import r3.util.srnd
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.math.BigInteger
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -66,21 +62,6 @@ fun createCipherKey(barr: ByteArray): CipherKey {
 
 fun createCipherKey(pass: String, iv: ByteArray): CipherKey {
 	return CipherKey(iv, pass.toByteArray().hash256())
-}
-
-fun createCipherKey(mxy: BigInteger): CipherKey {
-	val hash = mxy.toByteArray().hash512()
-	return createCipherKey(hash)
-}
-
-fun createCipherKey(mxy: Matrix): CipherKey {
-	val hash = mxy.serialize().hash512()
-	return createCipherKey(hash)
-}
-
-fun createCipherKey(mxy: BitMatrix): CipherKey {
-	val hash = mxy.serialize().hash512()
-	return createCipherKey(hash)
 }
 
 fun createRandomCipherKey(): CipherKey {

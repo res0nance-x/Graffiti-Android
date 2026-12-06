@@ -57,6 +57,10 @@ class DefaultRandomSequence : RandomSequence {
 	}
 }
 
+/**
+ * Deterministic non-cryptographic PRNG used strictly for visual/human-readable name generation
+ * (e.g., avatars and peer display names). Never use for keys, nonces, tokens, or secrets.
+ */
 class LGMRandomSequence(iv: ByteArray) : RandomSequence {
 	private val charSet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"
 	private val seed = iv.hash512()
@@ -126,7 +130,7 @@ class LGMRandomSequence(iv: ByteArray) : RandomSequence {
 	override fun getString(n: Int): String {
 		val sb = StringBuilder()
 		repeat(n) {
-			sb.append(charSet[nextInt() % n])
+			sb.append(charSet[nextInt() % charSet.length])
 		}
 		return sb.toString()
 	}

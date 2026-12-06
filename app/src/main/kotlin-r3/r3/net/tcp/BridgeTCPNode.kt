@@ -1,5 +1,7 @@
 package r3.net.tcp
 
+import r3.io.log
+import r3.util.srnd
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 
@@ -103,22 +105,78 @@ class BridgeTCPNode(
 		}
 	}
 
+	override fun sendPlaintext(header: ByteArray) {
+		if (isClosed()) return
+		val id = srnd.nextLong() and 0x7fffffffffffffff
+		lastWriteMs = System.currentTimeMillis()
+		carrierNode.send(wrapToPeerBlock(remotePeerKeyBytes, TCPBlock(id, header, true), priority = false))
+	}
+
+	override fun sendHandshakeResponseAndEnableTx(header: ByteArray, sendCipher: TransportCipher) {
+		if (isClosed()) return
+		val id = srnd.nextLong() and 0x7fffffffffffffff
+		synchronized(txLock) {
+			if (isClosed()) return
+			lastWriteMs = System.currentTimeMillis()
+			carrierNode.send(wrapToPeerBlock(remotePeerKeyBytes, TCPBlock(id, header, true), priority = false))
+			txCipher = sendCipher
+		}
+	}
+
 	override fun send(block: TCPBlock) {
 		if (isClosed()) return
+		val wireBlock = synchronized(txLock) {
+			if (isClosed()) return
+			val cipher = txCipher
+			if (cipher != null) {
+				TCPBlock(block.id, cipher.encrypt(block.id, block.last, block.data), block.last)
+			} else {
+				block
+			}
+		}
 		lastWriteMs = System.currentTimeMillis()
-		carrierNode.send(wrapToPeerBlock(remotePeerKeyBytes, block, priority = false))
+		carrierNode.send(wrapToPeerBlock(remotePeerKeyBytes, wireBlock, priority = false))
 	}
 
 	override fun sendPriority(block: TCPBlock) {
 		if (isClosed()) return
+		val wireBlock = synchronized(txLock) {
+			if (isClosed()) return
+			val cipher = txCipher
+			if (cipher != null) {
+				TCPBlock(block.id, cipher.encrypt(block.id, block.last, block.data), block.last)
+			} else {
+				block
+			}
+		}
 		lastWriteMs = System.currentTimeMillis()
-		carrierNode.sendPriority(wrapToPeerBlock(remotePeerKeyBytes, block, priority = true))
+		if (rxCipher != null) {
+			carrierNode.sendPriority(wrapToPeerBlock(remotePeerKeyBytes, wireBlock, priority = true))
+		} else {
+			carrierNode.send(wrapToPeerBlock(remotePeerKeyBytes, wireBlock, priority = false))
+		}
 	}
 
 	fun receiveUnwrappedBlock(innerBlock: TCPBlock) {
 		if (isClosed()) return
 		lastActivityMs = System.currentTimeMillis()
-		blockHandler.handle(this, innerBlock)
+		val cipher = rxCipher
+		val decryptedBlock = if (cipher != null) {
+			try {
+				TCPBlock(
+					innerBlock.id,
+					cipher.decrypt(innerBlock.id, innerBlock.last, innerBlock.data),
+					innerBlock.last
+				)
+			} catch (e: Throwable) {
+				log("BridgeTCPNode: Transport decryption failed for $this: ${e.message}")
+				close()
+				return
+			}
+		} else {
+			innerBlock
+		}
+		blockHandler.handle(this, decryptedBlock)
 	}
 
 	override fun forceClose() {

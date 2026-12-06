@@ -13,7 +13,7 @@ data class BigIntegerWritable(val bi: BigInteger) : Writable {
 
 	companion object {
 		fun read(dis: DataInputStream): BigIntegerWritable {
-			return BigIntegerWritable(BigInteger(BlockWritable.read(dis).arr))
+			return BigIntegerWritable(BigInteger(1, BlockWritable.read(dis, maxSize = 1024).arr))
 		}
 	}
 }

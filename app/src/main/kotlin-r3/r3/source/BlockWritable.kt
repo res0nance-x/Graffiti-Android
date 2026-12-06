@@ -20,7 +20,7 @@ open class BlockWritable(
 	}
 
 	companion object {
-		fun read(dis: DataInputStream, maxSize: Int = Int.MAX_VALUE): BlockWritable {
+		fun read(dis: DataInputStream, maxSize: Int = 16 * 1024 * 1024): BlockWritable {
 			val len = dis.readInt()
 			if (len < 0 || len > maxSize) {
 				throw Exception("Invalid block size of $len")

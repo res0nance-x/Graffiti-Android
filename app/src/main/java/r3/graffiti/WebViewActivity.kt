@@ -21,6 +21,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -69,8 +70,13 @@ class WebViewActivity : ComponentActivity() {
 		@JavascriptInterface
 		fun openUrl(url: String) {
 			runOnUiThread {
+				val trimmed = url.trim()
+				if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
+					Toast.makeText(this@WebViewActivity, "Blocked unsupported link scheme", Toast.LENGTH_SHORT).show()
+					return@runOnUiThread
+				}
 				try {
-					val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+					val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
 						addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 					}
 					startActivity(intent)
@@ -84,7 +90,12 @@ class WebViewActivity : ComponentActivity() {
 		fun openFile(filePath: String) {
 			runOnUiThread {
 				try {
-					val file = File(filePath)
+					val file = File(filePath).canonicalFile
+					val privateGraffitiDir = File(filesDir, "graffiti").canonicalFile
+					if (file.toPath().startsWith(privateGraffitiDir.toPath())) {
+						Toast.makeText(this@WebViewActivity, "Access denied", Toast.LENGTH_SHORT).show()
+						return@runOnUiThread
+					}
 					if (!file.exists()) {
 						Toast.makeText(this@WebViewActivity, "File not found: ${file.name}", Toast.LENGTH_SHORT).show()
 						return@runOnUiThread
@@ -394,6 +405,14 @@ class WebViewActivity : ComponentActivity() {
 			clearCache(true)
 			addJavascriptInterface(AndroidBridge(), "Android")
 			webViewClient = object : WebViewClient() {
+				override fun shouldOverrideUrlLoading(
+					view: WebView?,
+					request: WebResourceRequest?
+				): Boolean {
+					val url = request?.url?.toString() ?: return true
+					return !PackUrlPolicy.isInternalPackUrl(url, GraffitiService.port)
+				}
+
 				override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
 					super.onPageStarted(view, url, favicon)
 					(view as? BackgroundMediaWebView)?.setKeepAliveInBackground(false)
