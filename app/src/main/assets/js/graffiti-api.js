@@ -74,8 +74,53 @@ export const graffiti = {
     listIdentities() {
         return get('/api/identities');
     },
-    createIdentity(seed) {
-        return putJson('/api/identity/create', { seed });
+    createIdentity(persistent = false) {
+        return putJson('/api/identity/create', { persistent });
+    },
+    async exportIdentity(key, password, label = '') {
+        const url = new URL('/api/identity/export', window.location.origin);
+        const res = await fetch(url.toString(), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ key, password, label })
+        });
+        if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+        }
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+            const json = await res.json();
+            throw new Error(json.error || 'Failed to export identity');
+        }
+        const blob = await res.blob();
+        const disp = res.headers.get('content-disposition') || '';
+        const match = /filename="?([^"]+)"?/i.exec(disp);
+        const filename = match?.[1] || `${key.slice(0, 8)}.gsk`;
+        const objectUrl = URL.createObjectURL(blob);
+        try {
+            const a = document.createElement('a');
+            a.href = objectUrl;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+        }
+        finally {
+            URL.revokeObjectURL(objectUrl);
+        }
+    },
+    async importIdentity(file, password, persistent = false) {
+        const url = new URL('/api/identity/import', window.location.origin);
+        const res = await fetch(url.toString(), {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/octet-stream',
+                'X-Gsk-Password': password,
+                'X-Gsk-Persistent': String(persistent)
+            },
+            body: file
+        });
+        return parseJson(res);
     },
     removeIdentity(key) {
         return get('/api/identity/remove', { key });

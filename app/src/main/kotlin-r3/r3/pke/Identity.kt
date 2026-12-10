@@ -1,7 +1,6 @@
 package r3.pke
 
 import r3.encryption.hkdfSha256
-import r3.encryption.pbkdf2Sha256
 import r3.hash.hash256
 import r3.io.Writable
 import r3.util.srnd
@@ -27,7 +26,6 @@ const val P521_ALGO_ID: Byte = 0x02
 const val P521_COORDINATE_BYTES = 66
 const val P521_COMPRESSED_POINT_BYTES = 1 + P521_COORDINATE_BYTES // 67 bytes
 const val P521_SIGNATURE_BYTES = P521_COORDINATE_BYTES * 2 // 132 bytes
-const val IDENTITY_PBKDF2_ITERATIONS = 210_000
 
 val p521Spec: ECParameterSpec by lazy {
 	val params = AlgorithmParameters.getInstance("EC")
@@ -280,15 +278,6 @@ class Identity(
 
 	constructor() : this(randomCurveScalar(), randomCurveScalar())
 
-	constructor(str: String) : this(
-		pbkdf2Sha256(
-			password = str.toCharArray(),
-			salt = "graffiti-p521-identity-seed".toByteArray(Charsets.UTF_8),
-			iterations = IDENTITY_PBKDF2_ITERATIONS,
-			keyLengthBytes = 32
-		)
-	)
-
 	constructor(seed: ByteArray) : this(
 		deriveSecretFromSeed(seed, "dh-secret"),
 		deriveSecretFromSeed(seed, "sign-secret")
@@ -347,6 +336,7 @@ class Identity(
 
 	companion object {
 		private fun deriveSecretFromSeed(seed: ByteArray, domain: String): BigInteger {
+			require(seed.size >= 32) { "Identity seed must be at least 32 bytes, got ${seed.size}" }
 			val raw = hkdfSha256(
 				ikm = seed,
 				salt = "graffiti-p521-id".toByteArray(Charsets.UTF_8),

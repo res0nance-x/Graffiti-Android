@@ -68,6 +68,7 @@
                 <data android:host="*" />
                 <data android:mimeType="*/*" />
                 <data android:pathPattern=".*\\.pmsg" />
+                <data android:pathPattern=".*\\.gsk" />
             </intent-filter>
         </activity>
 

@@ -31,8 +31,8 @@ class GraffitiSecurityTest {
 		val dir = Files.createTempDirectory("graffiti_sec_enc_").toFile()
 		try {
 			val p2p = GraffitiP2P(dir)
-			val alice = Identity("alice-sec-1")
-			val bob = Identity("bob-sec-1")
+			val alice = Identity()
+			val bob = Identity()
 			val plaintext = "Confidential identical message payload!".toByteArray()
 
 			val key1 = p2p.pkeEncrypt(BinaryContent(plaintext, "msg.txt", "txt"), alice, bob.asPeer())
@@ -98,8 +98,8 @@ class GraffitiSecurityTest {
 			val sender = GraffitiP2P(dirA)
 			val relay = GraffitiP2P(dirRelay, relayEnabledAtStartup = true)
 
-			val alice = Identity("alice-relay-test")
-			val bob = Identity("bob-relay-test")
+			val alice = Identity()
+			val bob = Identity()
 			relay.savePeer(alice.asPeer())
 
 			val msgKey = sender.pkeEncrypt(TextContent("Legitimate ciphertext"), alice, bob.asPeer())
@@ -143,8 +143,8 @@ class GraffitiSecurityTest {
 		val dir = Files.createTempDirectory("graffiti_sec_peer_").toFile()
 		val p2p = GraffitiP2P(dir)
 		try {
-			val existing = Identity("existing-peer").asPeer()
-			val unsolicited = Identity("unsolicited-peer").asPeer()
+			val existing = Identity().asPeer()
+			val unsolicited = Identity().asPeer()
 			p2p.savePeer(existing)
 
 			p2p.startTCPServer(0)
@@ -181,8 +181,8 @@ class GraffitiSecurityTest {
 			p2pA.startTCPServer(0)
 			val portA = p2pA.serverPort!!
 
-			val alice = p2pA.createIdentity("alice-e2e-p2p")
-			val bob = p2pB.createIdentity("bob-e2e-p2p")
+			val alice = p2pA.createIdentity()
+			val bob = p2pB.createIdentity()
 			val msgKey = p2pA.pkeEncrypt(TextContent("Encrypted transport + E2E message"), alice, bob.asPeer())
 
 			val nodeToA = p2pB.getTCPNode(InetSocketAddress("127.0.0.1", portA))
@@ -211,8 +211,8 @@ class GraffitiSecurityTest {
 		try {
 			val p2pA = GraffitiP2P(dirA)
 			val p2pB = GraffitiP2P(dirB)
-			val alice = p2pA.createIdentity("alice-import")
-			val bob = p2pB.createIdentity("bob-import")
+			val alice = p2pA.createIdentity()
+			val bob = p2pB.createIdentity()
 			p2pA.savePeer(bob.asPeer())
 
 			val msgKey = p2pA.pkeEncrypt(TextContent("Valid message"), alice, bob.asPeer())

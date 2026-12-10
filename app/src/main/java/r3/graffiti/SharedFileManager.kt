@@ -1,20 +1,31 @@
 package r3.graffiti
 
+import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.text.InputType
 import android.util.Log
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import r3.pke.GraffitiSecretKey
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import kotlin.coroutines.resume
 
 data class SharedItem(
 	val uri: Uri? = null,
@@ -238,7 +249,18 @@ object SharedFileManager {
 			val fileItems = items.filter { it.uri != null }
 			val textItems = items.filter { !it.text.isNullOrBlank() }
 
-			val (pmsgItems, otherFileItems) = fileItems.partition { it.name.endsWith(".pmsg", ignoreCase = true) }
+			val (gskItems, nonGskFiles) = fileItems.partition { isGskSharedItem(appContext, it) }
+			val (pmsgItems, otherFileItems) = nonGskFiles.partition { it.name.endsWith(".pmsg", ignoreCase = true) }
+
+			for (gsk in gskItems) {
+				try {
+					importSharedGskApi(context, appContext, port, token, gsk)
+				} catch (e: Exception) {
+					withContext(Dispatchers.Main) {
+						Toast.makeText(appContext, "Failed to import ${gsk.name}: ${e.message}", Toast.LENGTH_LONG).show()
+					}
+				}
+			}
 
 			for (pmsg in pmsgItems) {
 				try {
@@ -514,6 +536,137 @@ object SharedFileManager {
 			withContext(Dispatchers.Main) {
 				Toast.makeText(context, "Failed to import ${item.name}: $errorMsg", Toast.LENGTH_LONG).show()
 			}
+		}
+	}
+
+	private fun isGskSharedItem(context: Context, item: SharedItem): Boolean {
+		if (item.name.endsWith(".gsk", ignoreCase = true)) return true
+		val uri = item.uri ?: return false
+		return try {
+			context.contentResolver.openInputStream(uri)?.use { input ->
+				val head = ByteArray(4)
+				var total = 0
+				while (total < 4) {
+					val r = input.read(head, total, 4 - total)
+					if (r < 0) break
+					total += r
+				}
+				total == 4 && GraffitiSecretKey.isSecretKey(head)
+			} ?: false
+		} catch (_: Exception) {
+			false
+		}
+	}
+
+	private suspend fun importSharedGskApi(
+		uiContext: Context,
+		appContext: Context,
+		port: Int,
+		token: String,
+		item: SharedItem
+	) {
+		val activity = uiContext as? Activity
+		if (activity == null || activity.isFinishing || activity.isDestroyed) {
+			withContext(Dispatchers.Main) {
+				Toast.makeText(appContext, "Open Graffiti to enter the password for ${item.name}", Toast.LENGTH_LONG).show()
+			}
+			return
+		}
+		val gskBytes = appContext.contentResolver.openInputStream(item.uri!!)?.use {
+			it.readNBytes(GraffitiSecretKey.MAX_GSK_SIZE + 1)
+		} ?: throw Exception("Cannot open .gsk stream")
+
+		var errorPrompt: String? = null
+		while (true) {
+			val promptResult = promptGskPassword(activity, item.name, errorPrompt) ?: return
+			val (password, persistent) = promptResult
+			if (password.isEmpty()) {
+				errorPrompt = "Passphrase is required."
+				continue
+			}
+			val url = URL("http://localhost:$port/api/identity/import")
+			val conn = url.openConnection() as HttpURLConnection
+			conn.requestMethod = "POST"
+			conn.setRequestProperty("X-Auth-Token", token)
+			conn.setRequestProperty("X-Gsk-Password", password)
+			conn.setRequestProperty("X-Gsk-Persistent", persistent.toString())
+			conn.setRequestProperty("Content-Type", "application/octet-stream")
+			conn.doOutput = true
+			conn.setFixedLengthStreamingMode(gskBytes.size)
+			conn.outputStream.use { it.write(gskBytes) }
+
+			val responseCode = conn.responseCode
+			val responseText = if (responseCode in 200..299) {
+				conn.inputStream.bufferedReader().readText()
+			} else {
+				conn.errorStream?.bufferedReader()?.readText() ?: ""
+			}
+			if (responseCode !in 200..299) {
+				throw Exception("HTTP $responseCode: $responseText")
+			}
+			val json = JSONObject(responseText)
+			if (json.optBoolean("ok", false)) {
+				val name = json.optString("name", "identity")
+				val label = json.optString("label", "")
+				val labelSuffix = if (label.isNotEmpty()) " ($label)" else ""
+				withContext(Dispatchers.Main) {
+					Toast.makeText(appContext, "Imported identity $name$labelSuffix", Toast.LENGTH_SHORT).show()
+				}
+				return
+			}
+			val err = json.optString("error", "Unknown error")
+			if (err == "INVALID_PASSWORD" || err == "PASSWORD_REQUIRED") {
+				errorPrompt = "Invalid passphrase. Please try again."
+			} else {
+				throw Exception(err)
+			}
+		}
+	}
+
+	private suspend fun promptGskPassword(
+		activity: Activity,
+		fileName: String,
+		errorMsg: String?
+	): Pair<String, Boolean>? = withContext(Dispatchers.Main) {
+		if (activity.isFinishing || activity.isDestroyed) return@withContext null
+		suspendCancellableCoroutine { cont ->
+			val input = EditText(activity).apply {
+				inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+				hint = "Passphrase"
+				setPadding(48, 24, 48, 24)
+			}
+			val persistBox = CheckBox(activity).apply {
+				text = "Save on device (Persistent)"
+				isChecked = true
+			}
+			val container = LinearLayout(activity).apply {
+				orientation = LinearLayout.VERTICAL
+				setPadding(32, 16, 32, 0)
+				if (errorMsg != null) {
+					addView(TextView(activity).apply {
+						text = errorMsg
+						setTextColor(Color.RED)
+						setPadding(48, 8, 48, 16)
+					})
+				}
+				addView(input)
+				addView(persistBox)
+			}
+			val dialog = AlertDialog.Builder(activity)
+				.setTitle("Import $fileName")
+				.setView(container)
+				.setPositiveButton("Import") { _, _ ->
+					if (cont.isActive) cont.resume(Pair(input.text.toString(), persistBox.isChecked))
+				}
+				.setNegativeButton("Cancel") { _, _ ->
+					if (cont.isActive) cont.resume(null)
+				}
+				.setOnCancelListener {
+					if (cont.isActive) cont.resume(null)
+				}
+				.create()
+			cont.invokeOnCancellation { dialog.dismiss() }
+			dialog.show()
 		}
 	}
 }

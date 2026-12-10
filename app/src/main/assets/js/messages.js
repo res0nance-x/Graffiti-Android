@@ -1,4 +1,5 @@
 import { graffiti, openPackFile } from './graffiti-api.js';
+import { promptAndImportGskFile } from './identity.js';
 import { onSectionShow, onWsEvent, showSection } from './app.js';
 import { showDialog, showProgressModal } from './dialog.js';
 import { attachCustomAudioPlayer } from './audio-player.js';
@@ -1986,6 +1987,10 @@ messagesSection?.addEventListener('drop', async (event) => {
     if (dropped.items.length > 0) {
         if (dropped.items.length === 1 && !dropped.isFolder) {
             const single = dropped.items[0];
+            if (single.file.name.toLowerCase().endsWith('.gsk')) {
+                await promptAndImportGskFile(single.file);
+                return;
+            }
             if (single.file.name.endsWith('.pmsg')) {
                 if (confirm(`Import portable message pack "${single.file.name}"?`)) {
                     setStatus('Importing portable message…');
