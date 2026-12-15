@@ -4,7 +4,7 @@ Key Features:
 
 * True Peer-to-Peer Connections: Start a local server node with one click or connect directly to peers by IP address and port.
 * End-to-End Encryption by Default: Every message and file is encrypted with public-key cryptography before leaving your device.
-* Deterministic Topic & Personal Identities: Generate and recover cryptographic profiles using secret seed phrases, with unique geometric avatar fingerprints. Communicate via shared Topic Identities or directly to a peer's public key.
+* Portable Topic & Personal Identities: Generate cryptographically random P-521 profiles with unique geometric avatar fingerprints, back up or share identities via passphrase-protected .gsk files, and export or import public-key Peer files. Communicate via shared Topic Identities or directly to a peer's public key.
 * Store-and-Forward Relays & NAT Bridges: Optionally enable Relay mode to cache encrypted payloads for asynchronous delivery, or Bridge mode to tunnel traffic between nodes behind private networks or NAT.
 * Local Wi-Fi / LAN Discovery: Automatically discover nearby peers over multicast or subnet IP scans for offline mesh communication without internet access.
 * Built-in Node Portals & Archive Streaming: Share personal static websites and media libraries via your node's Portal, or browse and stream .pack, encrypted .epack, .mhtml, and .zip archives directly without extracting to disk.

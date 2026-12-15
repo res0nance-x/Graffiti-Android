@@ -11,7 +11,8 @@ class AuthorizationHandler(
 	initialStartupKey: Key128 = Key128.randomKey(),
 	val authSecret: Key128 = Key128.randomKey(),
 	val cookieName: String = "graffiti_token",
-	val redirectTo: String = "/index.html"
+	val redirectTo: String = "/index.html",
+	val apiTokens: Set<String> = emptySet()
 ) : ContentHandler {
 
 	@Volatile
@@ -65,7 +66,10 @@ class AuthorizationHandler(
 
 		val secretHex = authSecret.arr.toHexString()
 		val secretBase64 = authSecret.toString()
-		if (constantTimeEquals(candidateToken, secretHex) || constantTimeEquals(candidateToken, secretBase64)) {
+		if (constantTimeEquals(candidateToken, secretHex) ||
+			constantTimeEquals(candidateToken, secretBase64) ||
+			(candidateToken.isNotEmpty() && apiTokens.any { it.isNotEmpty() && constantTimeEquals(candidateToken, it) })
+		) {
 			return null // Authorized: pass through to next handler in pipeline
 		}
 

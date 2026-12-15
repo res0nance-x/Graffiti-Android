@@ -465,6 +465,7 @@ class GraffitiService : Service() {
 				handlers.add(HandlerFactory.createLogRouter(errorsOnly = true))
 				handlers.add(api)
 				handlers.add(AssetRouter(this@GraffitiService))
+				webSocketListeners.add(api.eventHub)
 				tempFileManagerFactory = CustomTempFileManagerFactory { p2p.tmpDir }
 				start(0, true)
 			}

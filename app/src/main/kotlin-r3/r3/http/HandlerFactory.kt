@@ -342,8 +342,9 @@ object HandlerFactory {
       startupKey: Key128 = Key128.randomKey(),
       authSecret: Key128 = Key128.randomKey(),
       cookieName: String = "graffiti_token",
-      redirectTo: String = "/index.html"
+      redirectTo: String = "/index.html",
+      apiTokens: Set<String> = emptySet()
    ): AuthorizationHandler {
-      return AuthorizationHandler(startupKey, authSecret, cookieName, redirectTo)
+      return AuthorizationHandler(startupKey, authSecret, cookieName, redirectTo, apiTokens)
    }
 }
