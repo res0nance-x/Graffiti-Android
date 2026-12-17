@@ -626,70 +626,20 @@ class PackViewActivity : ComponentActivity() {
 	}
 
 	private fun applyPageEnhancements() {
-		val safeLayoutJs = """
+		val viewportJs = """
 			(function() {
 				if (document.querySelector('meta[name="graffiti-pack-viewer"]')) return;
-				if (!document.querySelector('meta[name="viewport"]')) {
+				const head = document.head;
+				if (head && !document.querySelector('meta[name="viewport" i]')) {
 					const meta = document.createElement('meta');
 					meta.name = 'viewport';
 					meta.content = 'width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=5.0, user-scalable=yes';
-					document.head.appendChild(meta);
-				}
-				if (!document.getElementById('graffiti-safe-layout')) {
-					const style = document.createElement('style');
-					style.id = 'graffiti-safe-layout';
-					style.textContent = `
-						img, video, canvas, iframe {
-							max-width: 100% !important;
-							height: auto !important;
-						}
-						table {
-							display: block;
-							overflow-x: auto;
-							max-width: 100%;
-						}
-					`;
-					document.head.appendChild(style);
+					head.appendChild(meta);
 				}
 			})();
 		""".trimIndent()
-		webView.evaluateJavascript(safeLayoutJs, null)
-		applyFitModeCss()
+		webView.evaluateJavascript(viewportJs, null)
 		applyDarkModeCss()
-	}
-
-	private fun applyFitModeCss() {
-		val js = """
-			(function() {
-				if (document.querySelector('meta[name="graffiti-pack-viewer"]')) return;
-				let el = document.getElementById('graffiti-reflow-style');
-				if (!el) {
-					el = document.createElement('style');
-					el.id = 'graffiti-reflow-style';
-					el.textContent = `
-						html, body {
-							max-width: 100vw !important;
-							overflow-x: hidden !important;
-							box-sizing: border-box !important;
-						}
-						* {
-							max-width: 100vw !important;
-							box-sizing: border-box !important;
-						}
-						table, tr, td, th {
-							max-width: 100% !important;
-							word-break: break-word !important;
-						}
-						pre, code {
-							white-space: pre-wrap !important;
-							word-break: break-word !important;
-						}
-					`;
-					document.head.appendChild(el);
-				}
-			})();
-			""".trimIndent()
-		webView.evaluateJavascript(js, null)
 	}
 
 	private fun applyDarkModeCss() {
