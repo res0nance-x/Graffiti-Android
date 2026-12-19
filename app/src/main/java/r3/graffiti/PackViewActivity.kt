@@ -556,7 +556,7 @@ class PackViewActivity : ComponentActivity() {
 				EncryptedPack.open(source, passwordStr!!)
 			} else if (fileName.endsWith(".mhtml", ignoreCase = true) || fileName.endsWith(".mht", ignoreCase = true)) {
 				MhtmlPack(source)
-			} else if (fileName.endsWith(".zip", ignoreCase = true)) {
+			} else if (fileName.endsWith(".zip", ignoreCase = true) || fileName.endsWith(".cbz", ignoreCase = true)) {
 				ZipPack(source)
 			} else {
 				BinaryPack(source)

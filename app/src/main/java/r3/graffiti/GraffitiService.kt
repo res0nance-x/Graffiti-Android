@@ -383,7 +383,7 @@ class GraffitiService : Service() {
 							)
 						) {
 							r3.pack.MhtmlPack(source)
-						} else if (fileName.endsWith(".zip", ignoreCase = true)) {
+						} else if (fileName.endsWith(".zip", ignoreCase = true) || fileName.endsWith(".cbz", ignoreCase = true)) {
 							r3.pack.ZipPack(source)
 						} else {
 							r3.pack.BinaryPack(source)

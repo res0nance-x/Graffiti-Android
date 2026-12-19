@@ -111,6 +111,7 @@
                 <data android:pathPattern=".*\\.mhtml" />
                 <data android:pathPattern=".*\\.mht" />
                 <data android:pathPattern=".*\\.zip" />
+                <data android:pathPattern=".*\\.cbz" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -122,6 +123,7 @@
                 <data android:mimeType="message/rfc822" />
                 <data android:mimeType="application/zip" />
                 <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/vnd.comicbook+zip" />
             </intent-filter>
         </activity>
     </application>

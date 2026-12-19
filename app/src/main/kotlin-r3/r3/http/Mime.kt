@@ -46,6 +46,7 @@ atom,application/atom+xml
 jpg,image/jpeg
 jpeg,image/jpeg
 png,image/png
+apng,image/apng
 gif,image/gif
 webp,image/webp
 avif,image/avif
@@ -64,6 +65,7 @@ eot,application/vnd.ms-fontobject
 mp3,audio/mpeg
 aac,audio/aac
 m4a,audio/mp4
+m4b,audio/mp4
 oga,audio/ogg
 opus,audio/opus
 flac,audio/flac
@@ -85,8 +87,13 @@ ogv,video/ogg
 
 # Documents & Text
 txt,text/plain;charset=utf-8
+text,text/plain;charset=utf-8
+log,text/plain;charset=utf-8
 ts,text/plain;charset=utf-8
 md,text/markdown;charset=utf-8
+markdown,text/markdown;charset=utf-8
+yaml,text/plain;charset=utf-8
+yml,text/plain;charset=utf-8
 csv,text/csv
 rtf,application/rtf
 pdf,application/pdf
@@ -101,6 +108,7 @@ epub,application/epub+zip
 
 # Archives & Compression
 zip,application/zip
+cbz,application/vnd.comicbook+zip
 tar,application/x-tar
 gz,application/gzip
 bz,application/x-bzip
@@ -112,6 +120,11 @@ ogx,application/ogg
 # Source Code
 java,text/plain;charset=utf-8
 kt,text/plain;charset=utf-8
+py,text/plain;charset=utf-8
+c,text/plain;charset=utf-8
+cpp,text/plain;charset=utf-8
+h,text/plain;charset=utf-8
+sh,text/plain;charset=utf-8
 """
 
 object MimeMap : HashMap<String, String>() {
