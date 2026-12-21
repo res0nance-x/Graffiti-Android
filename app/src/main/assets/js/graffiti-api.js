@@ -48,6 +48,18 @@ async function postJson(path, body) {
     });
     return parseJson(res);
 }
+function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+            const result = typeof reader.result === 'string' ? reader.result : '';
+            const commaIdx = result.indexOf(',');
+            resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+        };
+        reader.onerror = () => reject(reader.error || new Error('Failed to read exported data'));
+        reader.readAsDataURL(blob);
+    });
+}
 async function download(path, params = {}, filename) {
     const url = new URL(path, window.location.origin);
     for (const [k, v] of Object.entries(params))
@@ -96,6 +108,11 @@ export const graffiti = {
         const disp = res.headers.get('content-disposition') || '';
         const match = /filename="?([^"]+)"?/i.exec(disp);
         const filename = match?.[1] || `${key.slice(0, 8)}.gsk`;
+        if (window.Android && typeof window.Android.downloadBase64 === 'function') {
+            const base64 = await blobToBase64(blob);
+            window.Android.downloadBase64(base64, filename);
+            return;
+        }
         const objectUrl = URL.createObjectURL(blob);
         try {
             const a = document.createElement('a');

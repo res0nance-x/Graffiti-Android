@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Base64
 import android.util.Log
 import android.view.Gravity
 import android.view.View
@@ -46,6 +47,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLDecoder
@@ -64,6 +66,13 @@ class WebViewActivity : ComponentActivity() {
 		fun download(url: String, filename: String?) {
 			runOnUiThread {
 				triggerSaveAs(url, filename)
+			}
+		}
+
+		@JavascriptInterface
+		fun downloadBase64(base64: String, filename: String?) {
+			runOnUiThread {
+				triggerSaveBase64(base64, filename)
 			}
 		}
 
@@ -198,12 +207,18 @@ class WebViewActivity : ComponentActivity() {
 		// Permissions handled by system, service re-checks
 	}
 	private var pendingDownloadUrl: String? = null
+	private var pendingDownloadBytes: ByteArray? = null
 	private val fileSaverLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
 		val sourceUrl = pendingDownloadUrl
-		if (uri != null && sourceUrl != null) {
-			downloadFileToUri(sourceUrl, uri)
-		}
+		val sourceBytes = pendingDownloadBytes
 		pendingDownloadUrl = null
+		pendingDownloadBytes = null
+		if (uri != null) {
+			when {
+				sourceBytes != null -> writeBytesToUri(sourceBytes, uri)
+				sourceUrl != null -> downloadFileToUri(sourceUrl, uri)
+			}
+		}
 	}
 	private var customView: View? = null
 	private var customViewContainer: BackgroundMediaFrameLayout? = null
@@ -613,12 +628,33 @@ class WebViewActivity : ComponentActivity() {
 		}
 	}
 
+	private fun triggerSaveBase64(base64: String, suggestedFileName: String?) {
+		val fileName = suggestedFileName?.substringAfterLast('/')?.substringAfterLast('\\')
+			?.takeIf { it.isNotBlank() } ?: "download"
+		lifecycleScope.launch(Dispatchers.IO) {
+			val bytes = try {
+				Base64.decode(base64, Base64.DEFAULT)
+			} catch (e: IllegalArgumentException) {
+				withContext(Dispatchers.Main) {
+					Toast.makeText(this@WebViewActivity, "Invalid download data: ${e.message}", Toast.LENGTH_LONG).show()
+				}
+				return@launch
+			}
+			withContext(Dispatchers.Main) {
+				pendingDownloadUrl = null
+				pendingDownloadBytes = bytes
+				fileSaverLauncher.launch(fileName)
+			}
+		}
+	}
+
 	private fun triggerSaveAs(url: String, suggestedFileName: String? = null) {
 		if (!url.startsWith("http://") && !url.startsWith("https://")) {
 			Toast.makeText(this, "Unsupported protocol: ${url.substringBefore(':')}", Toast.LENGTH_SHORT).show()
 			return
 		}
 		if (!suggestedFileName.isNullOrBlank()) {
+			pendingDownloadBytes = null
 			pendingDownloadUrl = url
 			fileSaverLauncher.launch(suggestedFileName)
 			return
@@ -638,11 +674,13 @@ class WebViewActivity : ComponentActivity() {
 				}
 
 				withContext(Dispatchers.Main) {
+					pendingDownloadBytes = null
 					pendingDownloadUrl = url
 					fileSaverLauncher.launch(fileName)
 				}
 			} catch (e: Exception) {
 				withContext(Dispatchers.Main) {
+					pendingDownloadBytes = null
 					pendingDownloadUrl = url
 					fileSaverLauncher.launch(URLUtil.guessFileName(url, null, null))
 				}
@@ -683,6 +721,23 @@ class WebViewActivity : ComponentActivity() {
 			}
 		}
 		return null
+	}
+
+	private fun writeBytesToUri(bytes: ByteArray, destination: Uri) {
+		lifecycleScope.launch(Dispatchers.IO) {
+			try {
+				contentResolver.openOutputStream(destination)?.use { output ->
+					output.write(bytes)
+				} ?: throw IOException("Cannot open destination stream")
+				withContext(Dispatchers.Main) {
+					Toast.makeText(this@WebViewActivity, "File saved successfully", Toast.LENGTH_SHORT).show()
+				}
+			} catch (e: Exception) {
+				withContext(Dispatchers.Main) {
+					Toast.makeText(this@WebViewActivity, "Failed to save file: ${e.message}", Toast.LENGTH_LONG).show()
+				}
+			}
+		}
 	}
 
 	private fun downloadFileToUri(url: String, destination: Uri) {
