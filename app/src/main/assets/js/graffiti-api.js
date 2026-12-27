@@ -189,8 +189,8 @@ export const graffiti = {
             return Promise.resolve({ ok: true, metas: [] });
         return putJson('/api/messages/meta', { keys });
     },
-    refreshMessages() {
-        return get('/api/messages/refresh');
+    refreshMessages(full = true) {
+        return get('/api/messages/refresh', full ? { full: 'true' } : {});
     },
     contentUrl(key) {
         return `/api/content?key=${encodeURIComponent(key)}`;
@@ -291,8 +291,8 @@ export const graffiti = {
         });
         return parseJson(res);
     },
-    refresh() {
-        return get('/api/messages/refresh');
+    refresh(full = true) {
+        return get('/api/messages/refresh', full ? { full: 'true' } : {});
     },
     // ── Background Commands ───────────────────────────────────────────────
     listActiveCommands() {

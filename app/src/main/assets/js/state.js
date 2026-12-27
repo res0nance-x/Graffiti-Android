@@ -13,9 +13,12 @@ let lastBridge = undefined;
 let lastWhitelist = undefined;
 let isSyncing = false;
 let pendingSync = false;
+let pendingForced = false;
 export async function syncState(forced = false) {
     if (isSyncing) {
         pendingSync = true;
+        if (forced)
+            pendingForced = true;
         return;
     }
     isSyncing = true;
@@ -73,8 +76,10 @@ export async function syncState(forced = false) {
     finally {
         isSyncing = false;
         if (pendingSync) {
+            const nextForced = pendingForced;
             pendingSync = false;
-            void syncState(false);
+            pendingForced = false;
+            void syncState(nextForced);
         }
     }
 }
