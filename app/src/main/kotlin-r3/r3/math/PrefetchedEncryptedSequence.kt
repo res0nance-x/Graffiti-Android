@@ -1,10 +1,14 @@
 package r3.math
 
-import r3.encryption.createCipherKey
 import r3.pke.Password256
+import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
@@ -13,8 +17,9 @@ import kotlin.concurrent.withLock
 /**
  * A multi-threaded, lookahead prefetching implementation of [EncryptedSequence].
  *
- * Precomputes keystream blocks in advance across worker threads using a circular ring buffer,
- * pipelining AES keystream generation concurrently with consumer I/O.
+ * Precomputes keystream blocks in advance on a shared bounded daemon thread pool using a
+ * circular ring buffer, pipelining AES keystream generation concurrently with consumer I/O
+ * without leaking per-instance threads.
  */
 class PrefetchedEncryptedSequence(
 	pass: Password256,
@@ -28,38 +33,47 @@ class PrefetchedEncryptedSequence(
 		require(numThreads >= 1) { "numThreads must be at least 1, but was $numThreads" }
 	}
 
-	private val cipherKey = createCipherKey(pass)
-	private val nonceHigh = ByteBuffer.wrap(cipherKey.iv).order(ByteOrder.LITTLE_ENDIAN).getLong(0)
-	private val nonceLow = ByteBuffer.wrap(cipherKey.iv).order(ByteOrder.LITTLE_ENDIAN).getLong(8)
+	private val aesKey = SecretKeySpec(cipherKey.key, "AES")
 
 	private class Slot {
 		val buffer = ByteArray(BLOCKSIZE)
-		@Volatile var blockNum = -1L
-		@Volatile var state = STATE_EMPTY
+		var blockNum = -1L
+		var state = STATE_EMPTY
 	}
 
 	private val slots = Array(prefetchBlocks) { Slot() }
 
 	private val lock = ReentrantLock()
-	private val hasSpace = lock.newCondition()
 	private val hasData = lock.newCondition()
 
 	private var head = 0L
 	private var tail = 0L
-	private val closed = AtomicBoolean(false)
+	private var inFlight = 0
+	private var generation = 0L
+	private var closed = false
+	private var failure: Throwable? = null
 
 	private var activeBlock: ByteArray? = null
 	private var activeBlockNum = -1L
 
-	private class WorkerState(key: ByteArray) {
-		private val aesKey = SecretKeySpec(key, "AES")
-		private val cipher: Cipher = Cipher.getInstance("AES/ECB/NoPadding").apply {
-			init(Cipher.ENCRYPT_MODE, aesKey)
+	init {
+		lock.withLock {
+			scheduleLocked()
 		}
+	}
+
+	private class WorkerState {
+		private var lastKeyRef: WeakReference<SecretKeySpec>? = null
+		private val cipher: Cipher = Cipher.getInstance("AES/ECB/NoPadding")
 		private val blockBuffer = ByteArray(BLOCKSIZE)
 		private val blockBb: ByteBuffer = ByteBuffer.wrap(blockBuffer).order(ByteOrder.LITTLE_ENDIAN)
+		val outBuffer = ByteArray(BLOCKSIZE)
 
-		fun computeBlock(n: Long, nonceHigh: Long, nonceLow: Long, out: ByteArray) {
+		fun computeBlock(n: Long, key: SecretKeySpec, nonceHigh: Long, nonceLow: Long): ByteArray {
+			if (lastKeyRef?.get() !== key) {
+				cipher.init(Cipher.ENCRYPT_MODE, key)
+				lastKeyRef = WeakReference(key)
+			}
 			var counter = n * (BLOCKSIZE / 16)
 			for (i in 0 until (BLOCKSIZE / 16)) {
 				val offset = i * 16
@@ -67,107 +81,125 @@ class PrefetchedEncryptedSequence(
 				blockBb.putLong(offset + 8, nonceLow xor (counter ushr 32))
 				counter++
 			}
-			cipher.update(blockBuffer, 0, BLOCKSIZE, out, 0)
+			cipher.update(blockBuffer, 0, BLOCKSIZE, outBuffer, 0)
+			return outBuffer
 		}
 	}
 
-	private fun producerLoop() {
-		val worker = WorkerState(cipherKey.key)
-		while (!closed.get()) {
-			var targetBlock: Long
-			var slotIndex: Int
-
-			lock.withLock {
-				while (!closed.get() && tail >= head + prefetchBlocks) {
-					try {
-						hasSpace.await()
-					} catch (e: InterruptedException) {
-						return
-					}
+	private fun scheduleLocked() {
+		while (!closed && failure == null && inFlight < numThreads && tail < head + prefetchBlocks) {
+			val targetBlock = tail++
+			val slotIndex = (targetBlock % prefetchBlocks).toInt()
+			val slot = slots[slotIndex]
+			val taskGen = generation
+			slot.blockNum = targetBlock
+			slot.state = STATE_RESERVED
+			inFlight++
+			try {
+				SHARED_EXECUTOR.execute {
+					runComputeTask(targetBlock, slotIndex, taskGen)
 				}
-				if (closed.get()) return
-				targetBlock = tail++
-				slotIndex = (targetBlock % prefetchBlocks).toInt()
-				slots[slotIndex].state = STATE_RESERVED
-				slots[slotIndex].blockNum = targetBlock
+			} catch (t: Throwable) {
+				inFlight--
+				slot.blockNum = -1L
+				slot.state = STATE_EMPTY
+				failure = t
+				hasData.signalAll()
+				break
 			}
+		}
+	}
 
-			// Generate keystream block directly into slot buffer outside lock
-			worker.computeBlock(targetBlock, nonceHigh, nonceLow, slots[slotIndex].buffer)
+	private fun runComputeTask(targetBlock: Long, slotIndex: Int, taskGen: Long) {
+		var computed: ByteArray? = null
+		var error: Throwable? = null
+		try {
+			val shouldRun = lock.withLock {
+				!closed && failure == null && generation == taskGen &&
+					slots[slotIndex].blockNum == targetBlock &&
+					slots[slotIndex].state == STATE_RESERVED
+			}
+			if (shouldRun) {
+				val worker = workerLocal.get() ?: WorkerState().also { workerLocal.set(it) }
+				computed = worker.computeBlock(targetBlock, aesKey, nonceHigh, nonceLow)
+			}
+		} catch (t: Throwable) {
+			error = t
+		}
 
-			lock.withLock {
-				if (!closed.get() && slots[slotIndex].blockNum == targetBlock && slots[slotIndex].state == STATE_RESERVED) {
-					slots[slotIndex].state = STATE_READY
+		lock.withLock {
+			inFlight--
+			if (error != null && !closed && failure == null) {
+				failure = error
+				hasData.signalAll()
+			} else if (computed != null && !closed && generation == taskGen) {
+				val slot = slots[slotIndex]
+				if (slot.blockNum == targetBlock && slot.state == STATE_RESERVED) {
+					System.arraycopy(computed, 0, slot.buffer, 0, BLOCKSIZE)
+					slot.state = STATE_READY
 					hasData.signalAll()
 				}
 			}
+			scheduleLocked()
 		}
 	}
 
-	private val workers = Array(numThreads) { threadIdx ->
-		Thread({
-			producerLoop()
-		}, "PrefetchedEncryptedSeq-Worker-$threadIdx").apply {
-			isDaemon = true
-			start()
+	private fun resetWindowLocked(startBlock: Long) {
+		generation++
+		for (slot in slots) {
+			slot.state = STATE_EMPTY
+			slot.blockNum = -1L
 		}
-	}
-
-	private fun releaseActiveBlock() {
-		val relNum = activeBlockNum
-		activeBlockNum = -1L
-		activeBlock = null
-		if (relNum == -1L) return
-
-		val slotIndex = (relNum % prefetchBlocks).toInt()
-		lock.withLock {
-			if (slots[slotIndex].blockNum == relNum) {
-				slots[slotIndex].state = STATE_EMPTY
-				slots[slotIndex].blockNum = -1L
-			}
-			if (head <= relNum) {
-				head = relNum + 1
-			}
-			hasSpace.signalAll()
-		}
+		head = startBlock
+		tail = startBlock
 	}
 
 	override fun getBlock(n: Long): ByteArray {
-		if (n == activeBlockNum && activeBlock != null) {
-			return activeBlock!!
+		val currentActive = activeBlock
+		if (n == activeBlockNum && currentActive != null) {
+			return currentActive
 		}
 
-		if (activeBlockNum != -1L) {
-			releaseActiveBlock()
-		}
+		val relNum = activeBlockNum
+		activeBlockNum = -1L
+		activeBlock = null
 
 		val slotIndex = (n % prefetchBlocks).toInt()
 		lock.withLock {
-			if (n < head || n >= head + prefetchBlocks) {
-				// Seek / jump detected: reset prefetch window starting at n
-				for (slot in slots) {
-					slot.state = STATE_EMPTY
-					slot.blockNum = -1L
+			if (relNum != -1L) {
+				val relIndex = (relNum % prefetchBlocks).toInt()
+				if (slots[relIndex].blockNum == relNum) {
+					slots[relIndex].state = STATE_EMPTY
+					slots[relIndex].blockNum = -1L
 				}
-				head = n
-				tail = n
-				hasSpace.signalAll()
+				if (head <= relNum) {
+					head = relNum + 1
+				}
 			}
 
-			while (!closed.get() && (slots[slotIndex].blockNum != n || slots[slotIndex].state != STATE_READY)) {
+			if (n < head || n >= head + prefetchBlocks) {
+				// Seek / jump detected: reset prefetch window starting at n
+				resetWindowLocked(n)
+			}
+
+			scheduleLocked()
+
+			while (!closed && failure == null && (slots[slotIndex].blockNum != n || slots[slotIndex].state != STATE_READY)) {
 				try {
 					hasData.await()
 				} catch (e: InterruptedException) {
 					throw RuntimeException("Interrupted waiting for encrypted block $n", e)
 				}
 			}
-			if (closed.get()) {
+			failure?.let { throw RuntimeException("PrefetchedEncryptedSequence worker failed", it) }
+			if (closed) {
 				throw IllegalStateException("PrefetchedEncryptedSequence is closed")
 			}
 
 			activeBlockNum = n
-			activeBlock = slots[slotIndex].buffer
-			return activeBlock!!
+			val buf = slots[slotIndex].buffer
+			activeBlock = buf
+			return buf
 		}
 	}
 
@@ -196,13 +228,11 @@ class PrefetchedEncryptedSequence(
 	}
 
 	override fun close() {
-		if (closed.compareAndSet(false, true)) {
-			lock.withLock {
-				hasSpace.signalAll()
+		lock.withLock {
+			if (!closed) {
+				closed = true
+				generation++
 				hasData.signalAll()
-			}
-			for (worker in workers) {
-				worker.interrupt()
 			}
 		}
 	}
@@ -214,5 +244,29 @@ class PrefetchedEncryptedSequence(
 		private const val STATE_EMPTY = 0
 		private const val STATE_RESERVED = 1
 		private const val STATE_READY = 2
+
+		private const val MAX_SHARED_THREADS = 4
+		private const val MIN_SHARED_THREADS = 2
+
+		val SHARED_POOL_MAX_THREADS: Int =
+			Runtime.getRuntime().availableProcessors().coerceIn(MIN_SHARED_THREADS, MAX_SHARED_THREADS)
+
+		private val nextWorkerId = AtomicInteger(0)
+		private val workerLocal = ThreadLocal<WorkerState>()
+
+		private val SHARED_EXECUTOR: ThreadPoolExecutor = ThreadPoolExecutor(
+			SHARED_POOL_MAX_THREADS,
+			SHARED_POOL_MAX_THREADS,
+			30L,
+			TimeUnit.SECONDS,
+			LinkedBlockingQueue(),
+			ThreadFactory { runnable ->
+				Thread(runnable, "PrefetchedEncryptedSeq-Worker-${nextWorkerId.getAndIncrement()}").apply {
+					isDaemon = true
+				}
+			}
+		).apply {
+			allowCoreThreadTimeOut(true)
+		}
 	}
 }

@@ -24,7 +24,21 @@ import java.io.File
 import kotlin.concurrent.thread
 
 object PackHolder {
+	@Volatile
 	var currentPack: Pack? = null
+		set(value) {
+			val previous = synchronized(this) {
+				val old = field
+				field = value
+				old
+			}
+			if (previous !== value && previous is AutoCloseable) {
+				try {
+					previous.close()
+				} catch (_: Exception) {
+				}
+			}
+		}
 	var currentPackName: String = "Pack Viewer"
 
 	@Volatile
@@ -226,13 +240,6 @@ class PackMediaPlaybackService : Service() {
 		} catch (_: Exception) {
 		}
 		webServer = null
-		val pack = PackHolder.currentPack
-		if (pack is AutoCloseable) {
-			try {
-				pack.close()
-			} catch (_: Exception) {
-			}
-		}
 		PackHolder.currentPack = null
 		PackHolder.listeningPort = 0
 		authHandler = null
