@@ -37,6 +37,45 @@ Graffiti is written in Kotlin and Java and is currently tested on Windows and An
 
 ---
 
+### Building Android from Source
+
+This repository pulls in `GraffitiCore` and `R3` as Git submodules under `external/` and compiles their Kotlin/Java sources and TypeScript web UI directly during the Gradle build.
+
+#### Prerequisites
+- **Git** (with submodule support)
+- **Android SDK** (compileSdk 37, minSdk 33) and **JDK** compatible with Gradle 9.9.1 / AGP 9.5.3
+- **Node.js / `npx`** (with TypeScript available so `npx tsc` can run)
+
+#### Clone and Build
+```bash
+git clone --recurse-submodules https://github.com/res0nance-x/Graffiti-Android.git
+cd Graffiti-Android
+
+# Build debug APK
+./gradlew :app:assembleDebug
+```
+*(On Windows, use `.\gradlew.bat :app:assembleDebug`.)*
+
+If you already cloned without submodules:
+```bash
+git submodule update --init --recursive
+```
+
+#### Using Local Checkouts (Optional)
+For active development across repos, you can override the submodule paths without modifying tracked files by passing Gradle properties:
+```bash
+./gradlew :app:assembleDebug \
+  -PgraffitiCoreDir=/path/to/GraffitiCore \
+  -Pr3Dir=/path/to/R3
+```
+Or add them to `local.properties`:
+```properties
+graffitiCoreDir=D:/IdeaProjects/GraffitiCore
+r3Dir=D:/IdeaProjects/R3
+```
+
+---
+
 ### Architectural Hierarchy Diagram
 
 ```mermaid
@@ -136,22 +175,18 @@ A standalone Windows desktop application packaged as an app-image using `jpackag
 An Android application (minSdk 33, targetSdk 37, compileSdk 37) utilizing WebViews and foreground services.
 
 * **Linkage to `R3` and `GraffitiCore`**:
-  Instead of Gradle composite builds or JAR artifacts, the Android project **directly compiles the Kotlin source trees and mounts the web assets**:
+  Instead of Gradle composite builds or JAR artifacts, the Android project uses Git submodules under `external/` (`external/GraffitiCore` and `external/R3`, overridable via `graffitiCoreDir` / `r3Dir` in Gradle properties or `local.properties`) and **directly compiles their source trees**:
   ```kotlin
   sourceSets {
       getByName("main") {
-          java.srcDirs(
-              file("src/main/java"),
-              file("../GraffitiCore/src/main/kotlin"),
-              file("../R3/src/main/kotlin")
-          )
-          assets.srcDirs(
-              file("src/main/assets"),
-              file("../GraffitiCore/src/main/resources/web")
-          )
+          java.directories.add(graffitiCoreDir.resolve("src/main/kotlin").path)
+          java.directories.add(r3Dir.resolve("src/main/kotlin").path)
+          kotlin.directories.add(graffitiCoreDir.resolve("src/main/kotlin").path)
+          kotlin.directories.add(r3Dir.resolve("src/main/kotlin").path)
       }
   }
   ```
+  Web assets are generated per variant via AGP's Variant API (`addGeneratedSourceDirectory`) into `app/build/generated/assets/`: static files are synced by `copy<Variant>StaticWebAssets`, TypeScript is compiled via `compile<Variant>Typescript` (`npx tsc`), and `build-date.txt` is written by `generate<Variant>BuildDate`.
 * **External Maven / Jetpack Dependencies**
   * **AndroidX & Architecture**:
     * `androidx.core:core-ktx:1.19.0`

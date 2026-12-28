@@ -446,8 +446,7 @@ class GraffitiService : Service() {
 					}
 					addOnGetVersionListener {
 						val pInfo = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
-						val verName = pInfo?.versionName?.takeIf { it.isNotBlank() }
-						val buildDate = runCatching {
+						runCatching {
 							assets.open("build-date.txt").bufferedReader().use { it.readText().trim() }
 								.takeIf { it.isNotEmpty() }
 						}.getOrNull() ?: runCatching {
@@ -458,7 +457,6 @@ class GraffitiService : Service() {
 							java.text.SimpleDateFormat("yyyy-MM-dd:HH", java.util.Locale.getDefault())
 								.format(java.util.Date(time))
 						}.getOrNull() ?: "Unknown"
-						if (verName != null) "$verName ($buildDate)" else buildDate
 					}
 				}
 				this@GraffitiService.api = api

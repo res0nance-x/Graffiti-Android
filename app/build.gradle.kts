@@ -6,43 +6,55 @@ import javax.inject.Inject
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.FileSystemOperations
 import org.gradle.api.file.RegularFileProperty
-import org.gradle.api.tasks.Internal
-import org.gradle.api.tasks.OutputFile
+import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
+import org.gradle.process.ExecOperations
 
 plugins {
 	alias(libs.plugins.android.application)
 }
 
-val externalGraffitiCoreDir = File(
-	providers.gradleProperty("graffitiCoreDir").getOrElse("D:/IdeaProjects/GraffitiCore")
-)
-val externalR3Dir = File(
-	providers.gradleProperty("r3Dir").getOrElse("D:/IdeaProjects/R3")
-)
-val hasExternalSources = externalGraffitiCoreDir.isAbsolute &&
-	externalGraffitiCoreDir.exists() &&
-	externalR3Dir.isAbsolute &&
-	externalR3Dir.exists()
+// Load optional machine-local overrides (e.g., graffitiCoreDir / r3Dir) without touching tracked files.
+val localProps = Properties().apply {
+	val f = rootProject.file("local.properties")
+	if (f.exists()) f.inputStream().use { load(it) }
+}
+
+// Resolves a dependency repo directory in order: -P Gradle property, local.properties, then the default submodule path.
+fun resolveExternalDir(propName: String, defaultRelativePath: String): File {
+	val configured = providers.gradleProperty(propName).orNull
+		?: localProps.getProperty(propName)
+	return if (!configured.isNullOrBlank()) {
+		val f = File(configured)
+		if (f.isAbsolute) f else rootProject.file(configured)
+	} else {
+		rootProject.file(defaultRelativePath)
+	}
+}
+
+val graffitiCoreDir = resolveExternalDir("graffitiCoreDir", "external/GraffitiCore")
+val r3Dir = resolveExternalDir("r3Dir", "external/R3")
+val webAssetsDir = graffitiCoreDir.resolve("src/main/resources/web")
 
 android {
 	namespace = "r3.graffiti"
 	compileSdk = 37
 
-	val versionPropsFile = file("version.properties")
-	val versionProps = Properties()
-	if (versionPropsFile.exists()) {
-		versionPropsFile.inputStream().use { versionProps.load(it) }
-	}
-	val buildNumber = (versionProps.getProperty("BUILD_NUMBER") ?: "1").toInt()
-	val appVersionName = (versionProps.getProperty("VERSION_NAME") ?: "1.0.0").trim()
+	val buildTime = ZonedDateTime.now()
+	// Android requires a positive Int versionCode; yyMMddHH (e.g. 26122810) increments automatically with no manual file.
+	val generatedVersionCode = buildTime.format(DateTimeFormatter.ofPattern("yyMMddHH")).toInt()
+	val generatedVersionName = buildTime.format(DateTimeFormatter.ofPattern("yyyy-MM-dd:HH"))
 
 	defaultConfig {
 		applicationId = "r3.graffiti"
 		minSdk = 33
 		targetSdk = 37
-		versionCode = buildNumber
-		versionName = appVersionName
+		versionCode = generatedVersionCode
+		versionName = generatedVersionName
 
 		testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 	}
@@ -68,21 +80,14 @@ android {
 
 	sourceSets {
 		getByName("main") {
-			java.srcDirs(
-				file("src/main/java"),
-				file("src/main/kotlin-graffiticore"),
-				file("src/main/kotlin-r3")
-			)
-			assets.srcDirs(
-				file("src/main/assets")
-			)
+			// Register both java and kotlin directories directly from the submodules/overrides.
+			// AGP 9 feeds them separately (javac vs kotlinc), and R3 keeps some .java files under src/main/kotlin.
+			java.directories.add(graffitiCoreDir.resolve("src/main/kotlin").path)
+			java.directories.add(r3Dir.resolve("src/main/kotlin").path)
+			kotlin.directories.add(graffitiCoreDir.resolve("src/main/kotlin").path)
+			kotlin.directories.add(r3Dir.resolve("src/main/kotlin").path)
 		}
 	}
-}
-
-tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
-	source(file("src/main/kotlin-graffiticore"))
-	source(file("src/main/kotlin-r3"))
 }
 
 dependencies {
@@ -96,52 +101,15 @@ dependencies {
 	androidTestImplementation(libs.androidx.junit)
 }
 
-abstract class AutoIncrementBuildNumberTask : DefaultTask() {
-	@get:OutputFile
-	abstract val versionPropertiesFile: RegularFileProperty
-
-	@TaskAction
-	fun increment() {
-		val file = versionPropertiesFile.get().asFile
-		val versionProps = Properties()
-		if (file.exists()) {
-			file.inputStream().use { versionProps.load(it) }
-		}
-		val currentBuild = (versionProps.getProperty("BUILD_NUMBER") ?: "1").toInt()
-		val nextBuild = currentBuild + 1
-		versionProps.setProperty("BUILD_NUMBER", nextBuild.toString())
-		file.outputStream().use { versionProps.store(it, null) }
-		println("Build number incremented to: $nextBuild")
-	}
-}
-
-val autoIncrementTask = tasks.register<AutoIncrementBuildNumberTask>("autoIncrementBuildNumber") {
-	versionPropertiesFile.set(layout.projectDirectory.file("version.properties"))
-}
-
-// Hook into release builds only when local external sources are present
-if (hasExternalSources) {
-	tasks.matching {
-		(it.name.contains("assembleRelease") || it.name.contains("bundleRelease"))
-	}.configureEach {
-		dependsOn(autoIncrementTask)
-	}
-}
-
-// Also allow manual trigger for testing
-if (providers.gradleProperty("forceIncrement").isPresent) {
-	tasks.named("preBuild") {
-		dependsOn(autoIncrementTask)
-	}
-}
-
+// Generates assets/build-date.txt stamped to the current hour (yyyy-MM-dd:HH).
+// Disabled up-to-date caching so hourly rollovers are picked up, while skipping disk writes when unchanged.
 abstract class GenerateBuildDateTask : DefaultTask() {
-	@get:Internal
-	abstract val buildDateFile: RegularFileProperty
+	@get:OutputDirectory
+	abstract val outputDir: DirectoryProperty
 
 	@TaskAction
 	fun generate() {
-		val file = buildDateFile.get().asFile
+		val file = outputDir.get().file("build-date.txt").asFile
 		val now = ZonedDateTime.now()
 		val formatted = now.format(DateTimeFormatter.ofPattern("yyyy-MM-dd:HH"))
 		if (!file.exists() || file.readText().trim() != formatted) {
@@ -152,67 +120,81 @@ abstract class GenerateBuildDateTask : DefaultTask() {
 	}
 }
 
-val generateBuildDateTask = tasks.register<GenerateBuildDateTask>("generateBuildDate") {
-	buildDateFile.set(externalGraffitiCoreDir.resolve("src/main/resources/web/build-date.txt"))
-	val externalAvailable = hasExternalSources
-	onlyIf { externalAvailable }
-}
-
-abstract class SyncExternalSourcesTask : DefaultTask() {
+// Copies static web UI assets into a dedicated output dir.
+// Excludes js/**, tsconfig.json, and build-date.txt so outputs don't overlap with the other asset tasks
+// and TypeScript sources / config aren't bundled into the APK.
+abstract class CopyStaticWebAssetsTask : DefaultTask() {
 	@get:Inject
 	abstract val fs: FileSystemOperations
 
-	@get:Internal
-	abstract val graffitiCoreSrcDir: DirectoryProperty
+	@get:InputDirectory
+	@get:PathSensitive(PathSensitivity.RELATIVE)
+	abstract val inputDir: DirectoryProperty
 
-	@get:Internal
-	abstract val r3SrcDir: DirectoryProperty
-
-	@get:Internal
-	abstract val webAssetsSrcDir: DirectoryProperty
-
-	@get:Internal
-	abstract val graffitiCoreDestDir: DirectoryProperty
-
-	@get:Internal
-	abstract val r3DestDir: DirectoryProperty
-
-	@get:Internal
-	abstract val webAssetsDestDir: DirectoryProperty
+	@get:OutputDirectory
+	abstract val outputDir: DirectoryProperty
 
 	@TaskAction
-	fun sync() {
+	fun copy() {
 		fs.sync {
-			from(graffitiCoreSrcDir)
-			into(graffitiCoreDestDir)
-		}
-		fs.sync {
-			from(r3SrcDir)
-			into(r3DestDir)
-		}
-		fs.sync {
-			from(webAssetsSrcDir)
-			into(webAssetsDestDir)
+			from(inputDir) {
+				exclude("js/**", "tsconfig.json", "build-date.txt")
+			}
+			into(outputDir)
 		}
 	}
 }
 
-val syncExternalSourcesTask = tasks.register<SyncExternalSourcesTask>("syncExternalSources") {
-	graffitiCoreSrcDir.set(externalGraffitiCoreDir.resolve("src/main/kotlin"))
-	r3SrcDir.set(externalR3Dir.resolve("src/main/kotlin"))
-	webAssetsSrcDir.set(externalGraffitiCoreDir.resolve("src/main/resources/web"))
-	graffitiCoreDestDir.set(layout.projectDirectory.dir("src/main/kotlin-graffiticore"))
-	r3DestDir.set(layout.projectDirectory.dir("src/main/kotlin-r3"))
-	webAssetsDestDir.set(layout.projectDirectory.dir("src/main/assets"))
-	val externalAvailable = hasExternalSources
-	onlyIf { externalAvailable }
-	dependsOn(generateBuildDateTask)
+// Compiles GraffitiCore's TypeScript frontend into this task's output dir (assets/js/) via `npx tsc`.
+// Using --outDir keeps the GraffitiCore submodule/override working tree clean and avoids duplicate assets.
+abstract class CompileTypescriptTask : DefaultTask() {
+	@get:Inject
+	abstract val execOps: ExecOperations
+
+	@get:InputFile
+	@get:PathSensitive(PathSensitivity.RELATIVE)
+	abstract val tsConfigFile: RegularFileProperty
+
+	@get:InputDirectory
+	@get:PathSensitive(PathSensitivity.RELATIVE)
+	abstract val jsSourceDir: DirectoryProperty
+
+	@get:OutputDirectory
+	abstract val outputDir: DirectoryProperty
+
+	@TaskAction
+	fun compile() {
+		val tsConfig = tsConfigFile.get().asFile
+		val jsOut = outputDir.get().dir("js").asFile
+		// Clear previous JS output so deleted/renamed .ts files don't leave stale compiled files behind.
+		jsOut.deleteRecursively()
+		jsOut.mkdirs()
+		val npxCmd = if (System.getProperty("os.name").lowercase().contains("windows")) "npx.cmd" else "npx"
+		execOps.exec {
+			workingDir(tsConfig.parentFile)
+			commandLine(npxCmd, "tsc", "-p", tsConfig.absolutePath, "--outDir", jsOut.absolutePath)
+		}
+	}
 }
 
-tasks.named("preBuild") {
-	dependsOn(syncExternalSourcesTask)
-}
-
-tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
-	dependsOn(syncExternalSourcesTask)
+// Register the three disjoint web-asset tasks via AGP's Variant API.
+// AGP 9 disallows passing task Providers to sourceSets.assets.srcDirs; addGeneratedSourceDirectory
+// wires task dependencies and build-cache tracking automatically for each variant.
+androidComponents {
+	onVariants { variant ->
+		val capName = variant.name.replaceFirstChar { it.uppercase() }
+		val generateBuildDate = tasks.register<GenerateBuildDateTask>("generate${capName}BuildDate") {
+			outputs.upToDateWhen { false }
+		}
+		val copyStaticWebAssets = tasks.register<CopyStaticWebAssetsTask>("copy${capName}StaticWebAssets") {
+			inputDir.set(webAssetsDir)
+		}
+		val compileTypescript = tasks.register<CompileTypescriptTask>("compile${capName}Typescript") {
+			tsConfigFile.set(webAssetsDir.resolve("tsconfig.json"))
+			jsSourceDir.set(webAssetsDir.resolve("js"))
+		}
+		variant.sources.assets?.addGeneratedSourceDirectory(generateBuildDate, GenerateBuildDateTask::outputDir)
+		variant.sources.assets?.addGeneratedSourceDirectory(copyStaticWebAssets, CopyStaticWebAssetsTask::outputDir)
+		variant.sources.assets?.addGeneratedSourceDirectory(compileTypescript, CompileTypescriptTask::outputDir)
+	}
 }
