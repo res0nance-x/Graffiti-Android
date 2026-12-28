@@ -36,6 +36,9 @@ fun resolveExternalDir(propName: String, defaultRelativePath: String): File {
 	}
 }
 
+// Reminder: submodules pin a specific commit SHA, so pushing to GraffitiCore does NOT update Android automatically.
+// To pull in the latest GraffitiCore commit, run from the repo root (then commit & push the updated pointer):
+//   git submodule update --remote external/GraffitiCore
 val graffitiCoreDir = resolveExternalDir("graffitiCoreDir", "external/GraffitiCore")
 val r3Dir = resolveExternalDir("r3Dir", "external/R3")
 val webAssetsDir = graffitiCoreDir.resolve("src/main/resources/web")
