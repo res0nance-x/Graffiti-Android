@@ -365,8 +365,10 @@ class GraffitiService : Service() {
 				val api = GraffitiAPI(
 					p2p,
 					{ json ->
-						updateBackgroundMode()
-						updateTransferLocks()
+						if (json.optString("event") != "content_progress") {
+							updateBackgroundMode()
+							updateTransferLocks()
+						}
 						sendToAllWebSockets(json.toString())
 					}
 				).apply {

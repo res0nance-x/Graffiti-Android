@@ -224,6 +224,7 @@ class WebViewActivity : ComponentActivity() {
 	private var customViewContainer: BackgroundMediaFrameLayout? = null
 	private var customViewCallback: WebChromeClient.CustomViewCallback? = null
 	private var webView: BackgroundMediaWebView? = null
+	private var loadedServicePort: Int = 0
 	private var isActivityPaused: Boolean = false
 	private var isWebViewPaused: Boolean = false
 	private lateinit var rootLayout: FrameLayout
@@ -259,6 +260,8 @@ class WebViewActivity : ComponentActivity() {
 		if (GraffitiService.port == 0 && loadingLayout.visibility != View.VISIBLE) {
 			entryLayout.visibility = View.VISIBLE
 			webView?.visibility = View.GONE
+		} else if (loadedServicePort != 0 && GraffitiService.port != 0 && loadedServicePort != GraffitiService.port) {
+			loadGraffitiUrl(GraffitiService.port)
 		} else {
 			webView?.evaluateJavascript(
 				"if (typeof updateBatterySettingsUi === 'function') updateBatterySettingsUi();",
@@ -536,23 +539,28 @@ class WebViewActivity : ComponentActivity() {
 		})
 	}
 
+	private fun loadGraffitiUrl(port: Int) {
+		val key = GraffitiService.getOrRotateStartupKey()
+		val url = if (key != null) {
+			"http://localhost:$port/$key"
+		} else {
+			"http://localhost:$port/"
+		}
+		loadedServicePort = port
+		loadingLayout.visibility = View.GONE
+		entryLayout.visibility = View.GONE
+		webView?.apply {
+			visibility = View.VISIBLE
+			loadUrl(url)
+		}
+	}
+
 	private fun waitForServiceAndLoad() {
 		lifecycleScope.launch {
 			while (GraffitiService.port == 0) {
 				delay(100.milliseconds)
 			}
-			val key = GraffitiService.getOrRotateStartupKey()
-			val url = if (key != null) {
-				"http://localhost:${GraffitiService.port}/$key"
-			} else {
-				"http://localhost:${GraffitiService.port}/"
-			}
-			loadingLayout.visibility = View.GONE
-			entryLayout.visibility = View.GONE
-			webView?.apply {
-				visibility = View.VISIBLE
-				loadUrl(url)
-			}
+			loadGraffitiUrl(GraffitiService.port)
 		}
 	}
 
@@ -570,6 +578,7 @@ class WebViewActivity : ComponentActivity() {
 		}
 		startService(intent)
 		webView?.setKeepAliveInBackground(false)
+		loadedServicePort = 0
 		loadingLayout.visibility = View.GONE
 		webView?.visibility = View.GONE
 		webView?.loadUrl("about:blank")
