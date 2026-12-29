@@ -15,7 +15,9 @@ import android.view.ContextMenu
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -31,6 +33,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -49,6 +52,9 @@ import r3.source.FileSource
 import r3.source.Source
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLDecoder
 import kotlin.time.Duration.Companion.milliseconds
 
 class PackViewActivity : ComponentActivity() {
@@ -79,6 +85,14 @@ class PackViewActivity : ComponentActivity() {
 	private var customViewContainer: BackgroundMediaFrameLayout? = null
 	private var lastBlockedToastMs: Long = 0L
 	private val isDarkMode = isGraffitiDarkTheme()
+	private var pendingDownloadUrl: String? = null
+	private val fileSaverLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+		val sourceUrl = pendingDownloadUrl
+		pendingDownloadUrl = null
+		if (uri != null && sourceUrl != null) {
+			downloadFileToUri(sourceUrl, uri)
+		}
+	}
 	override fun onCreate(savedInstanceState: Bundle?) {
 		enableEdgeToEdge()
 		super.onCreate(savedInstanceState)
@@ -332,6 +346,20 @@ class PackViewActivity : ComponentActivity() {
 					cb?.onCustomViewHidden()
 					webView.visibility = View.VISIBLE
 				}
+			}
+			setDownloadListener { downloadUrl, _, contentDisposition, mimetype, _ ->
+				if (!PackUrlPolicy.isInternalPackUrl(downloadUrl, PackHolder.listeningPort)) {
+					Toast.makeText(
+						this@PackViewActivity,
+						"Download blocked: external or unsupported URL",
+						Toast.LENGTH_SHORT
+					).show()
+					return@setDownloadListener
+				}
+				val fileName = extractFilename(contentDisposition)
+					?: URLUtil.guessFileName(downloadUrl, contentDisposition, mimetype)
+				pendingDownloadUrl = downloadUrl
+				fileSaverLauncher.launch(fileName)
 			}
 		}
 		rootLayout.addView(webView)
@@ -704,6 +732,77 @@ class PackViewActivity : ComponentActivity() {
 		val clipboard = getSystemService(ClipboardManager::class.java)
 		clipboard?.setPrimaryClip(ClipData.newPlainText("Link", url))
 		Toast.makeText(this, "Link copied", Toast.LENGTH_SHORT).show()
+	}
+
+	private fun extractFilename(contentDisposition: String?): String? {
+		if (contentDisposition == null) return null
+		val rfcMatch = """filename\*\s*=\s*UTF-8''([^;\s]+)""".toRegex(RegexOption.IGNORE_CASE).find(contentDisposition)
+		if (rfcMatch != null) {
+			val raw = rfcMatch.groupValues[1]
+			return try {
+				URLDecoder.decode(raw, "UTF-8")
+			} catch (_: Exception) {
+				raw
+			}
+		}
+		val quotedMatch = """filename\s*=\s*"([^"]+)"""".toRegex(RegexOption.IGNORE_CASE).find(contentDisposition)
+		if (quotedMatch != null) {
+			val raw = quotedMatch.groupValues[1]
+			return try {
+				URLDecoder.decode(raw, "UTF-8")
+			} catch (_: Exception) {
+				raw
+			}
+		}
+		val tokenMatch = """filename\s*=\s*([^;\s]+)""".toRegex(RegexOption.IGNORE_CASE).find(contentDisposition)
+		if (tokenMatch != null) {
+			val raw = tokenMatch.groupValues[1].trim('"', '\'')
+			return try {
+				URLDecoder.decode(raw, "UTF-8")
+			} catch (_: Exception) {
+				raw
+			}
+		}
+		return null
+	}
+
+	private fun downloadFileToUri(url: String, destination: Uri) {
+		if (!PackUrlPolicy.isInternalPackUrl(url, PackHolder.listeningPort)) {
+			Toast.makeText(this, "Download blocked: external or unsupported URL", Toast.LENGTH_SHORT).show()
+			return
+		}
+		lifecycleScope.launch(Dispatchers.IO) {
+			try {
+				val connection = URL(url).openConnection() as HttpURLConnection
+				connection.connectTimeout = 5000
+				connection.readTimeout = 30000
+				try {
+					val cookies = CookieManager.getInstance().getCookie(url)
+					if (!cookies.isNullOrEmpty()) {
+						connection.setRequestProperty("Cookie", cookies)
+					}
+				} catch (_: Exception) {
+				}
+				connection.connect()
+
+				if (connection.responseCode == HttpURLConnection.HTTP_OK) {
+					contentResolver.openOutputStream(destination)?.use { output ->
+						connection.inputStream.use { input ->
+							input.copyTo(output, r3.io.DEFAULT_COPY_BUFFER_SIZE)
+						}
+					} ?: throw Exception("Cannot open destination stream")
+					withContext(Dispatchers.Main) {
+						Toast.makeText(this@PackViewActivity, "File saved successfully", Toast.LENGTH_SHORT).show()
+					}
+				} else {
+					throw Exception("Server returned code ${connection.responseCode}")
+				}
+			} catch (e: Exception) {
+				withContext(Dispatchers.Main) {
+					Toast.makeText(this@PackViewActivity, "Failed to save file: ${e.message}", Toast.LENGTH_LONG).show()
+				}
+			}
+		}
 	}
 
 	private fun loadGraffitiSetting(key: String): String {
