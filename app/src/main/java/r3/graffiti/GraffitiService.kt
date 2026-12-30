@@ -446,6 +446,7 @@ class GraffitiService : Service() {
 							false
 						}
 					}
+					addOnGetPlatformListener { "android" }
 					addOnGetVersionListener {
 						val pInfo = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
 						runCatching {
