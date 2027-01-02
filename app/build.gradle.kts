@@ -24,23 +24,25 @@ val localProps = Properties().apply {
 	if (f.exists()) f.inputStream().use { load(it) }
 }
 
-// Resolves a dependency repo directory in order: -P Gradle property, local.properties, then the default submodule path.
+// Resolves a dependency repo directory in order: -P Gradle property, local.properties, then the default sibling path.
 fun resolveExternalDir(propName: String, defaultRelativePath: String): File {
 	val configured = providers.gradleProperty(propName).orNull
 		?: localProps.getProperty(propName)
-	return if (!configured.isNullOrBlank()) {
+	val dir = if (!configured.isNullOrBlank()) {
 		val f = File(configured)
 		if (f.isAbsolute) f else rootProject.file(configured)
 	} else {
 		rootProject.file(defaultRelativePath)
 	}
+	require(dir.isDirectory) {
+		"Required repo directory not found for '$propName': ${dir.absolutePath}. " +
+			"Clone it as a sibling directory ($defaultRelativePath) or override '$propName' in local.properties / -P$propName=..."
+	}
+	return dir
 }
 
-// Reminder: submodules pin a specific commit SHA, so pushing to GraffitiCore does NOT update Android automatically.
-// To pull in the latest GraffitiCore commit, run from the repo root (then commit & push the updated pointer):
-//   git submodule update --remote external/GraffitiCore
-val graffitiCoreDir = resolveExternalDir("graffitiCoreDir", "external/GraffitiCore")
-val r3Dir = resolveExternalDir("r3Dir", "external/R3")
+val graffitiCoreDir = resolveExternalDir("graffitiCoreDir", "../GraffitiCore")
+val r3Dir = resolveExternalDir("r3Dir", "../R3")
 val webAssetsDir = graffitiCoreDir.resolve("src/main/resources/web")
 
 android {
@@ -83,7 +85,7 @@ android {
 
 	sourceSets {
 		getByName("main") {
-			// Register both java and kotlin directories directly from the submodules/overrides.
+			// Register both java and kotlin directories directly from the sibling repos/overrides.
 			// AGP 9 feeds them separately (javac vs kotlinc), and R3 keeps some .java files under src/main/kotlin.
 			java.directories.add(graffitiCoreDir.resolve("src/main/kotlin").path)
 			java.directories.add(r3Dir.resolve("src/main/kotlin").path)

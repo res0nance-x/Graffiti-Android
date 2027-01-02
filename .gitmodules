@@ -1,6 +1,0 @@
-[submodule "external/GraffitiCore"]
-	path = external/GraffitiCore
-	url = https://github.com/res0nance-x/GraffitiCore.git
-[submodule "external/R3"]
-	path = external/R3
-	url = https://github.com/res0nance-x/R3.git

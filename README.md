@@ -39,16 +39,19 @@ Graffiti is written in Kotlin and Java and is currently tested on Windows and An
 
 ### Building Android from Source
 
-This repository pulls in `GraffitiCore` and `R3` as Git submodules under `external/` and compiles their Kotlin/Java sources and TypeScript web UI directly during the Gradle build.
+This project compiles the Kotlin/Java sources and TypeScript web UI directly from sibling checkouts of `GraffitiCore` (`../GraffitiCore`) and `R3` (`../R3`).
 
 #### Prerequisites
-- **Git** (with submodule support)
+- **Git**
 - **Android SDK** (compileSdk 37, minSdk 33) and **JDK** compatible with Gradle 9.9.1 / AGP 9.5.3
 - **Node.js / `npx`** (with TypeScript available so `npx tsc` can run)
 
 #### Clone and Build
+Clone all three repositories into the same parent directory:
 ```bash
-git clone --recurse-submodules https://github.com/res0nance-x/Graffiti-Android.git
+git clone https://github.com/res0nance-x/R3.git
+git clone https://github.com/res0nance-x/GraffitiCore.git
+git clone https://github.com/res0nance-x/Graffiti-Android.git
 cd Graffiti-Android
 
 # Build debug APK
@@ -56,13 +59,8 @@ cd Graffiti-Android
 ```
 *(On Windows, use `.\gradlew.bat :app:assembleDebug`.)*
 
-If you already cloned without submodules:
-```bash
-git submodule update --init --recursive
-```
-
-#### Using Local Checkouts (Optional)
-For active development across repos, you can override the submodule paths without modifying tracked files by passing Gradle properties:
+#### Custom Repo Locations (Optional)
+If `GraffitiCore` or `R3` live somewhere other than `../GraffitiCore` and `../R3`, override them via Gradle properties:
 ```bash
 ./gradlew :app:assembleDebug \
   -PgraffitiCoreDir=/path/to/GraffitiCore \
@@ -175,7 +173,7 @@ A standalone Windows desktop application packaged as an app-image using `jpackag
 An Android application (minSdk 33, targetSdk 37, compileSdk 37) utilizing WebViews and foreground services.
 
 * **Linkage to `R3` and `GraffitiCore`**:
-  Instead of Gradle composite builds or JAR artifacts, the Android project uses Git submodules under `external/` (`external/GraffitiCore` and `external/R3`, overridable via `graffitiCoreDir` / `r3Dir` in Gradle properties or `local.properties`) and **directly compiles their source trees**:
+  Instead of Gradle composite builds or JAR artifacts, the Android project expects sibling checkouts at `../GraffitiCore` and `../R3` (overridable via `graffitiCoreDir` / `r3Dir` in Gradle properties or `local.properties`) and **directly compiles their source trees**:
   ```kotlin
   sourceSets {
       getByName("main") {
